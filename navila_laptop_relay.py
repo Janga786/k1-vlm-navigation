@@ -571,36 +571,37 @@ def main() -> None:
     print(f"[laptop] caps vx<={args.vx_max} vy<={args.vy_max} "
           f"vyaw<={args.vyaw_max}", flush=True)
     print(f"[laptop] instruction = {args.instruction!r}", flush=True)
-    actuator.init()
-    # Pose AFTER actuator init (dry/live own the ChannelFactory; print mode
-    # makes the odometry source init its own channel).
-    pose = make_pose_source(args.pose, args.net, args.mode)
-    if args.mode == "live":
-        print("[laptop] LIVE mode — K1 IS WALKING. press 'q' or Ctrl-C "
-              "to emergency-stop.", flush=True)
 
-    remote.start_ticking()
-
-    # --- Ctrl-C → set a flag so the finally block runs cleanly --------------
+    # --- Ctrl-C or kill → set a flag so the finally block runs cleanly -------
+    # Installed before init(), which puts the robot in walking mode.
     stop_requested = threading.Event()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(sig, lambda *_: stop_requested.set())
 
-    def _sigint(_signum, _frame):
-        if not stop_requested.is_set():
-            print("\n[laptop] SIGINT — emergency stopping ...", flush=True)
-        stop_requested.set()
-
-    signal.signal(signal.SIGINT, _sigint)
-
-    # --- main loop -----------------------------------------------------------
-    t0 = time.perf_counter()
-    next_grab = time.perf_counter()
-    next_print = time.perf_counter() + 1.0
     last_frame = first_frame
-    last_grab_ok = time.perf_counter()
     live_camera = args.image_source in ("mjpeg", "zed")
-    exit_reason = "normal"
+    exit_reason = "Ctrl-C or kill"   # every other way out sets its own reason
+    pose = None
 
+    # init() is outside the try on purpose. If it refuses, the robot is not
+    # walking, and the kPrepare in shutdown() could move a robot that is not
+    # standing.
+    actuator.init()
     try:
+        # Pose AFTER actuator init (dry/live own the ChannelFactory; print mode
+        # makes the odometry source init its own channel).
+        pose = make_pose_source(args.pose, args.net, args.mode)
+        if args.mode == "live":
+            print("[laptop] LIVE mode — K1 IS WALKING. press 'q' or Ctrl-C "
+                  "to emergency-stop.", flush=True)
+
+        remote.start_ticking()
+
+        # --- main loop -------------------------------------------------------
+        t0 = time.perf_counter()
+        next_grab = time.perf_counter()
+        next_print = time.perf_counter() + 1.0
+        last_grab_ok = time.perf_counter()
         while not stop_requested.is_set():
             now = time.perf_counter()
 
@@ -694,9 +695,6 @@ def main() -> None:
             sleep_s = max(0.005, 1.0 / max(args.display_hz, 1.0))
             time.sleep(sleep_s)
 
-    except KeyboardInterrupt:
-        # Belt-and-suspenders; our SIGINT handler should usually run first.
-        exit_reason = "KeyboardInterrupt"
     except Exception as e:
         exit_reason = f"crash: {e!r}"
         import traceback
@@ -722,7 +720,8 @@ def main() -> None:
         except Exception:
             pass
         try:
-            pose.close()
+            if pose is not None:
+                pose.close()
         except Exception:
             pass
         if cv2 is not None and not args.no_display:

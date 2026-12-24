@@ -2,11 +2,17 @@
 
 from __future__ import annotations
 
+import os
+import signal
 import socket
 import struct
 import sys
+import time
 import unittest
 from pathlib import Path
+from unittest import mock
+
+from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -49,6 +55,84 @@ class BadReplyTests(unittest.TestCase):
     def test_clip_never_passes_a_value_that_is_not_finite(self):
         for v in (float("nan"), float("inf"), float("-inf")):
             self.assertEqual(relay._clip(v, 0.4), 0.0)
+
+
+class FakeActuator:
+    def __init__(self):
+        self.sent = []
+        self.shut_down = False
+
+    def init(self):
+        pass
+
+    def send(self, vx, vy, vyaw):
+        self.sent.append((vx, vy, vyaw))
+
+    def shutdown(self):
+        self.shut_down = True
+
+
+class AlwaysForward:
+    """Stands in for RemoteVLMClient: a healthy link that says walk forward."""
+
+    def __init__(self, **_):
+        pass
+
+    def _nothing(self, *_):
+        pass
+
+    connect_and_handshake = start_ticking = shutdown = _nothing
+    set_frame_jpeg = set_pose = _nothing
+
+    def get_state(self):
+        return relay.RemoteState(vx=0.4, last_update_at=time.perf_counter())
+
+
+class FakeCamera:
+    def __call__(self):
+        return Image.new("RGB", (64, 48))
+
+    def close(self):
+        pass
+
+
+class MainLoopTests(unittest.TestCase):
+
+    def run_main(self, actuator, camera=None, *args):
+        argv = ["navila_laptop_relay.py", "--server", "unused", "--no-display",
+                "--instruction", "walk", "--max-seconds", "0.5", *args]
+        with mock.patch.object(sys, "argv", argv), \
+                mock.patch.object(relay, "RemoteVLMClient", AlwaysForward), \
+                mock.patch.object(relay, "make_actuator", lambda _: actuator), \
+                mock.patch.object(relay, "make_image_source",
+                                  lambda _: camera or FakeCamera()):
+            relay.main()
+
+    def setUp(self):
+        # main() replaces both handlers. This one also shows a signal that
+        # main() did not handle.
+        self.missed = []
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            old = signal.signal(sig, lambda s, _: self.missed.append(s))
+            self.addCleanup(signal.signal, sig, old)
+
+    def test_sigterm_during_init_still_shuts_the_robot_down(self):
+        actuator = FakeActuator()
+        actuator.init = lambda: os.kill(os.getpid(), signal.SIGTERM)
+        self.run_main(actuator)
+        self.assertEqual(self.missed, [])
+        self.assertEqual(actuator.sent, [(0.0, 0.0, 0.0)])
+        self.assertTrue(actuator.shut_down)
+
+    def test_failure_after_init_still_shuts_the_robot_down(self):
+        actuator = FakeActuator()
+        with mock.patch.object(relay, "make_pose_source",
+                               side_effect=RuntimeError("no odometry")):
+            try:
+                self.run_main(actuator)
+            except RuntimeError:
+                pass
+        self.assertTrue(actuator.shut_down)
 
 
 if __name__ == "__main__":
