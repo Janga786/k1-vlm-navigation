@@ -437,6 +437,7 @@ class VLMRunner:
         self._raw_text = ""
         self._inf_count = 0
         self._inf_ms = 0.0
+        self._generation = 0    # +1 for every new instruction
 
         self._instruction_lock = threading.Lock()
         self._instruction = "(none)"
@@ -514,6 +515,11 @@ class VLMRunner:
         with self._instruction_lock:
             self._instruction = text
         with self._lock:
+            # _publish() checks the generation under this same lock, so an
+            # answer to the old instruction can't set a command or a stop
+            # after this block.
+            self._generation += 1
+            self.stop_event.clear()
             self._cmd = (0.0, 0.0, 0.0)
             self._label = f"(switching to: {text})"
 
@@ -556,14 +562,22 @@ class VLMRunner:
         with self._frame_lock:
             return list(self._frame_buffer)
 
-    def _publish(self, vx, vy, vyaw, label, raw, inf_ms, hold_s):
+    def _publish(self, vx, vy, vyaw, label, raw, inf_ms, hold_s,
+                 generation) -> bool:
+        """Returns False, and changes nothing, if the instruction has changed
+        since the model started on this answer."""
         with self._lock:
+            if generation != self._generation:
+                return False
+            if label == "stop":
+                self.stop_event.set()
             self._cmd = (vx, vy, vyaw)
             self._cmd_expires_at = time.perf_counter() + hold_s + CMD_GRACE_S
             self._label = label
             self._raw_text = raw
             self._inf_count += 1
             self._inf_ms = inf_ms
+            return True
 
     def _do_inference(self, frames, instruction: str) -> str:
         """Override point: production uses NaVILA, tests inject a stub."""
@@ -582,6 +596,10 @@ class VLMRunner:
             time.sleep(0.05)
 
         while not self._abort.is_set():
+            # Read before the frames and the instruction. If the plan moves on
+            # after this line, the answer is dropped.
+            with self._lock:
+                generation = self._generation
             frames = self._snapshot()
             if len(frames) == 0:
                 # Camera source died mid-session (e.g. stream decay): don't crash the
@@ -616,7 +634,11 @@ class VLMRunner:
             elif abs(vx) > 1e-6 and abs(p_vx) > abs(vx):
                 hold_s = min(hold_s * abs(p_vx) / abs(vx), 6.0)
 
-            self._publish(vx, vy, vyaw, label, raw, inf_ms, hold_s)
+            if not self._publish(vx, vy, vyaw, label, raw, inf_ms, hold_s,
+                                 generation):
+                print(f"[VLM] dropped an answer to {instruction!r}: "
+                      f"the plan has moved on", flush=True)
+                continue
             print(f"[VLM #{self._inf_count:03d} {inf_ms:5.0f}ms] "
                   f"task={instruction!r}\n"
                   f"            raw={raw!r}\n"
@@ -625,7 +647,6 @@ class VLMRunner:
                   f"hold={hold_s:.1f}s", flush=True)
 
             if label == "stop":
-                self.stop_event.set()
                 continue
 
             # Execute-to-completion (benchmark semantics): hold this command
