@@ -173,6 +173,20 @@ class MainLoopTests(unittest.TestCase):
                       "--camera-stale-seconds", "0.2")
         self.assertEqual(actuator.sent[0], (0.0, 0.0, 0.0))
 
+    def test_no_moving_command_after_a_stop_during_the_camera_fetch(self):
+        class KilledDuringFetch(FakeCamera):
+            fetches = 0
+
+            def __call__(self):
+                self.fetches += 1
+                if self.fetches > 1:      # the first is the start-up frame
+                    os.kill(os.getpid(), signal.SIGTERM)
+                return super().__call__()
+
+        actuator = FakeActuator()
+        self.run_main(actuator, KilledDuringFetch())
+        self.assertEqual(actuator.sent, [(0.0, 0.0, 0.0)])
+
     def test_a_reply_that_took_too_long_does_not_move_the_robot(self):
         actuator = FakeActuator()
         self.run_main(actuator, None, "--watchdog-seconds", "0.2",

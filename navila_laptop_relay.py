@@ -622,8 +622,10 @@ def main() -> None:
                           file=sys.stderr)
                 next_grab = now + args.tick_period
                 # The fetch can block for 2 s. The checks below need the time
-                # as it is after it.
+                # as it is after it, and a stop may have come meanwhile.
                 now = time.perf_counter()
+                if stop_requested.is_set():
+                    break
             pose_xy, pose_yaw = pose.read()
             if pose_xy is not None or pose_yaw is not None:
                 remote.set_pose(pose_xy, pose_yaw)
@@ -676,8 +678,8 @@ def main() -> None:
 
             # 7) Periodic console line (HUD-less fallback / log).
             if now >= next_print:
-                # Pose display is the odometry-validation instrument (runbook
-                # ladder): with --pose odom, x/y/theta must track real motion.
+                # Shown to check the odometry: with --pose odom, x, y and yaw
+                # must follow the real motion.
                 if pose_xy is None and pose_yaw is None:
                     pose_str = ("pose=off" if args.pose == "none"
                                 else "pose=WAITING (no odom msg yet)")
