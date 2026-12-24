@@ -691,7 +691,8 @@ def main() -> None:
             # 2) get latest VLM cmd
             vlm_cmd = vlm.get_command()
             vlm_stop = vlm.stop_event.is_set()
-            cur_ss = substeps[state.step_idx]
+            # After the last step the index is one past the end while draining.
+            cur_ss = substeps[min(state.step_idx, len(substeps) - 1)]
 
             # 3) check if this sub-step is done
             if drain_deadline is None:
