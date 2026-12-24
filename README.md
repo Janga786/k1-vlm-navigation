@@ -167,10 +167,14 @@ python navila_k1_realrobot.py --mode live \
 | `dry`   | yes  | logged only | **none** (stays in kPrepare) | pre-flight on the real robot |
 | `live`  | yes  | yes at SEND_HZ | kWalking → kPrepare (stays standing) | actual deploy |
 
-The LiveActuator runs a background sender at 20 Hz with a **1.5 s watchdog**
-that zeros the cmd if the planner's update is older than that, so a hung
-NaVILA can't carry the robot into a wall. On shutdown it always switches
-the K1 back to **kPrepare** (standing — kDamping would make a biped collapse), even if the zero-Move() call fails.
+The LiveActuator runs a background sender at 20 Hz. If the main loop stops
+updating the command for 1.5 s, the sender sends zero. **This does not cover a
+hung model.** The loop keeps repeating the model's last command, so the robot
+keeps moving until the step's time limit, 25 s by default.
+
+On a normal exit and on Ctrl-C the K1 goes back to **kPrepare** (standing;
+kDamping would make a biped collapse), even if the zero-Move() call fails.
+`kill` skips that step and leaves the robot in walking mode.
 
 Default velocity caps for `realrobot` are conservative (`vx_max=0.4`,
 `vy_max=0.15`, `vyaw_max=0.4`); the MuJoCo loop uses `0.6/0.3/0.6`. Override
