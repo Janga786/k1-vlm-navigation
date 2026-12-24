@@ -42,6 +42,7 @@ trained.
 
 ```bash
 # offline unit tests (no NaVILA, no MuJoCo, no SDK needed; ~5 s)
+pip install -r requirements-test.txt
 python -m unittest discover tests -v
 
 # MuJoCo closed loop (needs the setup in "Setup notes" below)
