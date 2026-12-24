@@ -10,6 +10,8 @@ numpy and pillow. No robot, GPU or model. Linux or macOS.
     python tools/faults/run.py --src ../old-checkout   # measure another version
 
 Each number is the time from the fault to the last command that was not zero.
+For a part that breaks, the clock starts when it breaks, even if nothing can
+notice yet. For a wrong message, it starts when the message is sent.
 """
 
 import argparse
@@ -29,7 +31,9 @@ from pathlib import Path
 from PIL import Image
 
 HERE = Path(__file__).resolve().parent
-DELAY_S = 3.0      # from the first model call (or camera fetch) to the fault
+DELAY_S = 3.0      # from the first model call to the fault, in the first run
+LATER_S = 0.48     # each run breaks the part this much later than the run before,
+                   # so at another point of the 0.4 s request cycle and of the move
 MODEL_S = 0.352    # one answer of the real model on an RTX 5090
 
 CASES = ["no_fault", "server_dies", "server_silent", "model_hangs",
@@ -40,11 +44,11 @@ CASES = ["no_fault", "server_dies", "server_silent", "model_hangs",
 class Camera(ThreadingHTTPServer):
     """A new picture for every request, until its fault starts."""
     daemon_threads = True
+    fault_at = float("inf")
 
     def __init__(self, fault):
         super().__init__(("127.0.0.1", 0), CameraHandler)
         self.fault = fault
-        self.first_fetch = self.fault_at = None
         self.count = 0
         self.closed = threading.Event()
 
@@ -52,15 +56,12 @@ class Camera(ThreadingHTTPServer):
 class CameraHandler(BaseHTTPRequestHandler):
 
     def do_GET(self):
-        cam, now = self.server, time.monotonic()
-        cam.first_fetch = cam.first_fetch or now
-        if cam.fault.startswith("camera_") and now > cam.first_fetch + DELAY_S:
-            cam.fault_at = cam.fault_at or now
-            if cam.fault == "camera_hangs":
-                cam.closed.wait()
-                return
-        else:
+        cam = self.server
+        if time.monotonic() < cam.fault_at or "camera" not in cam.fault:
             cam.count += 1
+        elif cam.fault == "camera_hangs":
+            cam.closed.wait()
+            return
         jpeg = io.BytesIO()
         Image.new("RGB", (640, 360), (cam.count % 256, 90, 90)).save(jpeg, "JPEG")
         self.send_response(200)
@@ -72,7 +73,7 @@ class CameraHandler(BaseHTTPRequestHandler):
         pass
 
 
-def run_case(src, fault, window):
+def run_case(src, fault, delay, window):
     """Returns (seconds from the fault to the last moving command, zero commands
     between the first and the last moving one, whether the relay ended by sending
     zero and leaving walking mode)."""
@@ -85,7 +86,7 @@ def run_case(src, fault, window):
         camera = Camera(fault)
         threading.Thread(target=camera.serve_forever, daemon=True).start()
         server = subprocess.Popen(
-            [sys.executable, str(HERE / "stub_server.py"), fault, str(DELAY_S),
+            [sys.executable, str(HERE / "stub_server.py"), fault, str(delay),
              str(MODEL_S), str(fault_file)],
             cwd=src, env=env, stdout=subprocess.PIPE, text=True)
         port = server.stdout.readline().strip()
@@ -99,15 +100,18 @@ def run_case(src, fault, window):
                 cwd=src, env=env, stdout=out, stderr=subprocess.STDOUT)
         try:
             fault_at, give_up = None, time.monotonic() + 30
-            while fault_at is None:
+            while fault_at is None or time.monotonic() < fault_at:
                 if relay.poll() is not None or time.monotonic() > give_up:
                     sys.exit(f"{fault}: the relay ended before the fault\n"
                              + relay_log.read_text())
-                time.sleep(0.02)
-                fault_at = camera.fault_at
+                time.sleep(0.005)
                 if fault_file.exists() and fault_file.read_text():
-                    fault_at = float(fault_file.read_text())
-            if fault == "sigterm":
+                    fault_at = camera.fault_at = float(fault_file.read_text())
+            if fault == "server_dies":
+                server.kill()
+            elif fault == "server_silent":
+                server.send_signal(signal.SIGSTOP)
+            elif fault == "sigterm":
                 fault_at = time.monotonic()
                 relay.terminate()
             while relay.poll() is None and time.monotonic() < fault_at + window:
@@ -126,7 +130,7 @@ def run_case(src, fault, window):
     moves = [(e["t"], any(e["move"])) for e in events if "move" in e]
     modes = [e["mode"] for e in events if "mode" in e]
     moving = [t for t, is_moving in moves if is_moving and t <= end]
-    if not moving or moving[0] > fault_at:
+    if not any(fault_at - 0.5 < t < fault_at for t in moving):
         sys.exit(f"{fault}: the robot was not moving before the fault")
     pauses = sum(moving[0] < t < moving[-1] for t, is_moving in moves
                  if not is_moving)
@@ -171,7 +175,8 @@ def main():
     print("Seconds from the fault to the last moving command")
     failed = False
     for fault in args.only or CASES:
-        results = [run_case(args.src, fault, args.window) for _ in range(args.runs)]
+        results = [run_case(args.src, fault, DELAY_S + i * LATER_S, args.window)
+                   for i in range(args.runs)]
         times = [r[0] for r in results]
         cells = " ".join(f"{t:6.2f}" for t in times)
         note = "" if all(r[2] for r in results) else "  ended without a stop"

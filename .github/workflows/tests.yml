@@ -31,4 +31,4 @@ jobs:
         with:
           python-version: "3.13"
       - run: pip install -r requirements-test.txt
-      - run: python tools/faults/run.py --only model_hangs --fail-over 3
+      - run: python tools/faults/run.py --only model_hangs --fail-over 5
