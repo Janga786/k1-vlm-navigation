@@ -7,6 +7,7 @@ import signal
 import socket
 import struct
 import sys
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -88,6 +89,28 @@ class AlwaysForward:
         return relay.RemoteState(vx=0.4, last_update_at=time.perf_counter())
 
 
+class LateReply(relay.RemoteVLMClient):
+    """The first answer takes 0.3 s. There is no second one."""
+    answered = False
+
+    def connect_and_handshake(self):
+        self.sock, server = socket.socketpair()
+        self.sock.settimeout(0.5)
+        threading.Thread(target=self.answer, args=(server,), daemon=True).start()
+
+    def answer(self, server):
+        with server:
+            proto.recv_msg(server)
+            time.sleep(0.3)
+            proto.send_msg(server, FORWARD)
+            proto.recv_msg(server)       # the second request: 0.3 s was enough
+            type(self).answered = True
+            try:
+                proto.recv_msg(server)
+            except ConnectionError:
+                pass
+
+
 class FakeCamera:
     def __call__(self):
         return Image.new("RGB", (64, 48))
@@ -98,11 +121,11 @@ class FakeCamera:
 
 class MainLoopTests(unittest.TestCase):
 
-    def run_main(self, actuator, camera=None, *args):
+    def run_main(self, actuator, camera=None, *args, link=AlwaysForward):
         argv = ["navila_laptop_relay.py", "--server", "unused", "--no-display",
                 "--instruction", "walk", "--max-seconds", "0.5", *args]
         with mock.patch.object(sys, "argv", argv), \
-                mock.patch.object(relay, "RemoteVLMClient", AlwaysForward), \
+                mock.patch.object(relay, "RemoteVLMClient", link), \
                 mock.patch.object(relay, "make_actuator", lambda _: actuator), \
                 mock.patch.object(relay, "make_image_source",
                                   lambda _: camera or FakeCamera()):
@@ -149,6 +172,13 @@ class MainLoopTests(unittest.TestCase):
         self.run_main(actuator, HangingCamera(), "--image-source", "mjpeg",
                       "--camera-stale-seconds", "0.2")
         self.assertEqual(actuator.sent[0], (0.0, 0.0, 0.0))
+
+    def test_a_reply_that_took_too_long_does_not_move_the_robot(self):
+        actuator = FakeActuator()
+        self.run_main(actuator, None, "--watchdog-seconds", "0.2",
+                      link=LateReply)
+        self.assertTrue(LateReply.answered)
+        self.assertEqual(set(actuator.sent), {(0.0, 0.0, 0.0)})
 
 
 if __name__ == "__main__":

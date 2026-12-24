@@ -102,13 +102,13 @@ class RemoteState:
     inf_count: int = 0
     inf_ms: float = 0.0
     buffer_size: int = 0
-    last_update_at: float = 0.0
+    last_update_at: float = 0.0    # when the relay asked for this state
     # Network status (set by the tick thread, not the server)
     connection_lost: bool = False
     last_error: Optional[str] = None
 
 
-def parse_state(resp: dict) -> RemoteState:
+def parse_state(resp: dict, asked_at: float) -> RemoteState:
     """Build a RemoteState from a ``state`` reply. Raises if a field is missing
     or unreadable, or if a speed is not a finite number."""
     state = RemoteState(
@@ -128,7 +128,7 @@ def parse_state(resp: dict) -> RemoteState:
         inf_count=int(resp.get("inf_count", 0)),
         inf_ms=float(resp.get("inf_ms", 0.0)),
         buffer_size=int(resp.get("buffer_size", 0)),
-        last_update_at=time.perf_counter(),
+        last_update_at=asked_at,
     )
     if not all(map(math.isfinite, (state.vx, state.vy, state.vyaw))):
         raise ValueError(f"speed is not a number: {resp}")
@@ -257,11 +257,14 @@ class RemoteVLMClient:
                 "pose_xy": list(pose_xy) if pose_xy is not None else None,
                 "pose_yaw": pose_yaw,
             }
+            # A command's age counts from the request, not from the arrival of
+            # the reply. A reply that was held up on the way is old already.
+            asked_at = time.perf_counter()
             try:
                 proto.send_msg(self.sock, header, blob=jpeg or b"")
                 resp, _ = proto.recv_msg(self.sock)
-                new_state = (parse_state(resp) if resp.get("type") == "state"
-                             else None)
+                new_state = (parse_state(resp, asked_at)
+                             if resp.get("type") == "state" else None)
             except Exception as e:
                 # The link is down, or a reply can't be trusted. The main loop
                 # sees connection_lost, sends zero and ends the session.
@@ -450,8 +453,8 @@ def main() -> None:
     ap.add_argument("--send-hz", type=float, default=20.0,
                      help="Move() send rate inside LiveActuator.")
     ap.add_argument("--watchdog-seconds", type=float, default=1.5,
-                     help="Send zero if the server has not answered for this "
-                          "long.")
+                     help="Send zero if the latest answer is to a request older "
+                          "than this (s).")
 
     # image source
     ap.add_argument("--image-source",
