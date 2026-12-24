@@ -618,6 +618,9 @@ def main() -> None:
                     print(f"[laptop] image grab failed: {e!r}",
                           file=sys.stderr)
                 next_grab = now + args.tick_period
+                # The fetch can block for 2 s. The checks below need the time
+                # as it is after it.
+                now = time.perf_counter()
             pose_xy, pose_yaw = pose.read()
             if pose_xy is not None or pose_yaw is not None:
                 remote.set_pose(pose_xy, pose_yaw)

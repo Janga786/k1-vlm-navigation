@@ -134,6 +134,22 @@ class MainLoopTests(unittest.TestCase):
                 pass
         self.assertTrue(actuator.shut_down)
 
+    def test_time_spent_in_a_hung_camera_fetch_counts(self):
+        class HangingCamera(FakeCamera):
+            fetches = 0
+
+            def __call__(self):
+                self.fetches += 1
+                if self.fetches > 1:      # the first is the start-up frame
+                    time.sleep(0.4)
+                    raise TimeoutError("camera")
+                return super().__call__()
+
+        actuator = FakeActuator()
+        self.run_main(actuator, HangingCamera(), "--image-source", "mjpeg",
+                      "--camera-stale-seconds", "0.2")
+        self.assertEqual(actuator.sent[0], (0.0, 0.0, 0.0))
+
 
 if __name__ == "__main__":
     unittest.main()
