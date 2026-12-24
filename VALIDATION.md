@@ -115,7 +115,7 @@ the robot moving**.
 
 ```bash
 # Connect the laptop to the K1's network. Confirm reachable:
-ping -c 2 192.168.10.102               # the robot (--net is the LOCAL iface, e.g. eno1)
+ping -c 2 <robot-ip>               # the robot (--net is the LOCAL iface, e.g. eno1)
 
 # Robot should be in kPrepare (sitting). Check the control panel.
 

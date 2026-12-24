@@ -37,14 +37,16 @@ Powered-robot dry-run (no motion) with the on-robot camera bridge
 (``--net`` = LOCAL interface NAME for FastDDS, e.g. 'eno1' — never an IP)::
 
     python navila_laptop_relay.py --mode dry \\
-        --image-source mjpeg --net eno1 \\
+        --image-source mjpeg --mjpeg-url http://<robot-ip>:8080/frame.jpg \\
+        --net eno1 \\
         --server localhost \\
         --instruction "walk forward 3 meters | turn left 90 deg"
 
 Live deploy::
 
     python navila_laptop_relay.py --mode live \\
-        --image-source mjpeg --net eno1 \\
+        --image-source mjpeg --mjpeg-url http://<robot-ip>:8080/frame.jpg \\
+        --net eno1 \\
         --server localhost \\
         --instruction "walk to the chair | turn right 90 deg | walk forward"
 """
@@ -442,11 +444,9 @@ def main() -> None:
     ap.add_argument("--mode", choices=["print", "dry", "live"],
                      default="print")
     ap.add_argument("--net", type=str, default="eno1",
-                     help="LOCAL network INTERFACE NAME for the SDK's ChannelFactory "
-                          "(NOT the robot IP). Verified 2026-06-15: 'eno1' (this box's "
-                          "192.168.10.10 wired NIC) clears the FastDDS 'whitelist filtered "
-                          "out' error and GetMode reaches the robot. The old default "
-                          "192.168.10.102 (robot IP) was the live-mode blocker.")
+                     help="Name of this machine's wired network interface, for the "
+                          "SDK. Not the robot's address: FastDDS then filters "
+                          "the traffic out.")
     ap.add_argument("--send-hz", type=float, default=20.0,
                      help="Move() send rate inside LiveActuator.")
     ap.add_argument("--watchdog-seconds", type=float, default=1.5,
@@ -460,7 +460,6 @@ def main() -> None:
                      default=Path.home() / "Projects/k1_research/experiments/vla/test_image.jpg")
     ap.add_argument("--image-dir", type=Path)
     ap.add_argument("--mjpeg-url", type=str,
-                     default="http://192.168.10.102:8080/frame.jpg",
                      help="MJPEG single-frame endpoint (use this if the ZED is plugged "
                           "into the K1 onboard PC, not the laptop). MUST be /frame.jpg, "
                           "NOT /stream: a single GET+read() never returns on the infinite "
@@ -558,7 +557,7 @@ def main() -> None:
             "HTTP bridge is not running.\n"
             "  Fix (unlock + bridge the raw feed; required once per robot boot):\n"
             "      bash ~/k1_qr_nav_ws/camera_up.sh\n"
-            "  then verify:  curl http://192.168.10.102:8080/status\n"
+            "  then verify:  curl http://<robot-ip>:8080/status\n"
             "  (runbook §0; doctrine 2026-07-06: StartVisionService NOFACE "
             "unlock + /boostercamera/head/raw/rgb)")
     last_grab_ms = (time.perf_counter() - t_grab0) * 1000

@@ -19,7 +19,7 @@ LAB CHEAT SHEET
   2. SDK sanity (5 minutes).  Cable in the laptop, then on the laptop:
   conda activate navila        # or activate whatever env has the SDK
   python ~/Projects/k1_research/booster/booster_robotics_sdk/example/high_
-  level/b1_loco_example_client.py 192.168.10.102
+  level/b1_loco_example_client.py <robot-ip>
   # type 'gm' (get mode), 'mp' (kPrepare), 'mw' (kWalking), small 'w'/'s' 
   commands, then 'md' (kDamping)
   This confirms the Ethernet + SDK link is healthy without NaVILA in the
@@ -40,7 +40,7 @@ LAB CHEAT SHEET
   python ~/Projects/k1_research/experiments/navila/navila_laptop_relay.py
   \
       --mode dry \
-      --image-source mjpeg --mjpeg-url http://192.168.10.102:8080/stream \
+      --image-source mjpeg --mjpeg-url http://<robot-ip>:8080/frame.jpg \
       --server <DESKTOP_TAILSCALE_IP> \
       --net eno1 \
       --instruction "walk forward 1 meter"
@@ -52,7 +52,7 @@ LAB CHEAT SHEET
   python ~/Projects/k1_research/experiments/navila/navila_laptop_relay.py
   \
       --mode live \
-      --image-source mjpeg --mjpeg-url http://192.168.10.102:8080/stream \
+      --image-source mjpeg --mjpeg-url http://<robot-ip>:8080/frame.jpg \
       --server <DESKTOP_TAILSCALE_IP> \
       --net eno1 \
       --instruction "walk forward 1 meter"
@@ -112,7 +112,7 @@ LAB CHEAT SHEET
   E. Quick reference
 
   - Desktop Tailscale IP: <DESKTOP_TAILSCALE_IP>  (also: <DESKTOP_TAILNET_HOSTNAME>)
-  - K1 IP: 192.168.10.102
+  - K1 IP: <robot-ip>
   - Server port: 5555
   - Conda env (both desktop server + laptop SDK): navila
   - Startup script (desktop): ~/start_navila_server.sh

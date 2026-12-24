@@ -25,7 +25,7 @@ Image source (``--image-source``)
 ==================================
 - ``zed``      live frames from the ZED SDK on the robot.
 - ``mjpeg``    single-frame HTTP endpoint of the on-robot camera bridge
-               (e.g. "http://192.168.10.102:8080/frame.jpg" — never /stream).
+               (e.g. "http://<robot-ip>:8080/frame.jpg" — never /stream).
 - ``dir``      offline replay: read ``--image-dir/*.jpg`` in name order.
 - ``static``   single image at ``--image-path``, repeated.
 
@@ -39,13 +39,15 @@ For pre-flight validation **without the K1 powered on**:
     # all-up dry-run on the actual robot, no motion (--net = LOCAL interface
     # NAME for FastDDS, not an IP — 'eno1' on the lab box, verified 2026-06-15):
     python navila_k1_realrobot.py --mode dry \\
-        --image-source mjpeg --net eno1 \\
+        --image-source mjpeg --mjpeg-url http://<robot-ip>:8080/frame.jpg \\
+        --net eno1 \\
         --instruction "walk forward 3 meters | turn left 90 deg | walk forward"
 
 For live deploy (requires the floor cleared):
 
     python navila_k1_realrobot.py --mode live \\
-        --image-source mjpeg --net eno1 \\
+        --image-source mjpeg --mjpeg-url http://<robot-ip>:8080/frame.jpg \\
+        --net eno1 \\
         --instruction "walk to the chair | turn right 90 deg | walk forward"
 """
 
@@ -136,8 +138,11 @@ class DirReplayImageSource(ImageSource):
 class MJPEGImageSource(ImageSource):
     name = "mjpeg"
 
-    def __init__(self, url: str, max_age_s: float = 2.0):
+    def __init__(self, url: Optional[str], max_age_s: float = 2.0):
         import urllib.request  # noqa: F401  (used in __call__)
+        if not url:
+            raise SystemExit("--image-source mjpeg needs "
+                             "--mjpeg-url http://<robot-ip>:8080/frame.jpg")
         self.url = url
         self.max_age_s = max_age_s
         # We'll grab one frame per call; stream-parsing the multipart MJPEG
@@ -550,12 +555,10 @@ def main() -> None:
     ap.add_argument("--image-dir", type=Path,
                      help="--image-source dir")
     ap.add_argument("--mjpeg-url", type=str,
-                     default="http://192.168.10.102:8080/frame.jpg",
                      help="--image-source mjpeg. Use the /frame.jpg single-shot endpoint, "
                           "NOT /stream: MJPEGImageSource does one GET+read(), which never "
                           "returns on the infinite multipart /stream and silently freezes "
-                          "the VLM buffer on the bootstrap frame (audit rank 1, BLOCKER). "
-                          "Default = the on-robot bridge over the wired LAN.")
+                          "the VLM buffer on the bootstrap frame.")
     ap.add_argument("--camera-stale-seconds", type=float, default=3.0,
                      help="Zero the velocity command if no fresh camera frame "
                           "for this long (VLM must not navigate a frozen world).")
@@ -645,7 +648,7 @@ def main() -> None:
             "  If this is 'Connection refused' on the robot's :8080, the "
             "camera HTTP bridge is not\n"
             "  running (once per robot boot):  bash ~/k1_qr_nav_ws/camera_up.sh\n"
-            "  then verify:  curl http://192.168.10.102:8080/status")
+            "  then verify:  curl http://<robot-ip>:8080/status")
     vlm.bootstrap_buffer(bootstrap)
     vlm.set_instruction(substeps[0].instruction)
     vlm.start()

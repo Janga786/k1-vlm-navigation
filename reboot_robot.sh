@@ -6,7 +6,7 @@
 # if the booster-video-stream service itself is dead (publisher count 0).
 # Run FROM the lab box:  bash reboot_robot.sh
 set -u
-ROBOT=${ROBOT:-192.168.10.102}
+ROBOT=${ROBOT:?set ROBOT to the robot address}
 PW=${PW:?set PW to the robot password}
 SSH="sshpass -p $PW ssh -o StrictHostKeyChecking=no -o ConnectTimeout=6 booster@$ROBOT"
 

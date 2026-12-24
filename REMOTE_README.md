@@ -17,7 +17,7 @@ and your robot lives at the lab.
  │  ▼                      │          │  │    ▼                    │
  │  NaVILA + 8-frame buf   │          │  ZED   ┌─────────────┐     │
  │  multi-step planner     │          │  cam   │   K1 ROBOT  │     │
- │  controllers            │          │  ────► │ 192.168.10.102    │
+ │  controllers            │          │  ────► │ <robot-ip>        │
  └─────────────────────────┘          └────────────────────────────┘
 ```
 
@@ -103,7 +103,7 @@ python navila_laptop_relay.py --mode print \
 # (b) DRY mode — SDK init + connect to K1, Move() is logged not sent.
 python navila_laptop_relay.py --mode dry \
     --image-source mjpeg \
-    --mjpeg-url http://192.168.10.102:8080/frame.jpg \
+    --mjpeg-url http://<robot-ip>:8080/frame.jpg \
     --server "$DESKTOP_IP" \
     --net eno1 \
     --instruction "walk forward 3 meters | turn left 90 deg"
@@ -111,7 +111,7 @@ python navila_laptop_relay.py --mode dry \
 # (c) LIVE mode — floor cleared, K1 IS WALKING. Emergency-stop: 'q' or Ctrl-C.
 python navila_laptop_relay.py --mode live \
     --image-source mjpeg \
-    --mjpeg-url http://192.168.10.102:8080/frame.jpg \
+    --mjpeg-url http://<robot-ip>:8080/frame.jpg \
     --server "$DESKTOP_IP" \
     --net eno1 \
     --instruction "walk to the chair | turn right 90 deg | walk forward"
@@ -157,7 +157,7 @@ The laptop doesn't have the ZED plugged in — it's on the K1.  Two options:
    on the K1's onboard computer (the K1 SDK examples don't include one
    out of the box; the Stereolabs SDK's ZED_SVO_Recorder or a 50-line
    gst-launch pipeline both work).  Then on the laptop pass
-   `--image-source mjpeg --mjpeg-url http://192.168.10.102:8080/frame.jpg`.
+   `--image-source mjpeg --mjpeg-url http://<robot-ip>:8080/frame.jpg`.
 2. **Plug the ZED into the laptop directly** (e.g. for bench tests
    without the robot).  Install pyzed on the laptop and pass
    `--image-source zed`.  Pyzed is not installed by `setup_laptop.sh` —

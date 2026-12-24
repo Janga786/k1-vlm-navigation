@@ -34,7 +34,7 @@ Running
 -------
 On the robot::
 
-    ssh booster@192.168.10.102
+    ssh booster@<robot-ip>
     source /opt/booster/BoosterRos2Interface/install/setup.bash
     python3 robot_video_bridge.py --topic /booster_video_stream --port 8080
 
@@ -42,7 +42,7 @@ Then on the laptop::
 
     python3 navila_laptop_relay.py --mode print \\
         --image-source mjpeg \\
-        --mjpeg-url http://192.168.10.102:8080/frame.jpg \\
+        --mjpeg-url http://<robot-ip>:8080/frame.jpg \\
         --server <desktop> --instruction "walk to the chair"
 
 Auto-detects the topic message type (``sensor_msgs/msg/CompressedImage``

@@ -19,7 +19,7 @@
 # Run FROM the deploy box:  bash bringup_camera.sh
 # Exit 0 = live feed. Exit 2 = no/frozen frame -> see tail message. Exit 1 = unreachable.
 set -u
-ROBOT=${ROBOT:-192.168.10.102}
+ROBOT=${ROBOT:?set ROBOT to the robot address}
 PW=${PW:?set PW to the robot password}
 PORT=${PORT:-8080}
 TOPIC=${TOPIC:-/booster_video_stream}    # RELIABLE feed -- delivery floor never hits 0 (see header); override with TOPIC=...
