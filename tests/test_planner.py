@@ -284,6 +284,18 @@ class ApplyControllersTests(unittest.TestCase):
         self.assertEqual(out.vx, 0.0)
         self.assertLess(out.vyaw, 0.0)               # turning right
 
+    def test_turn_without_pose_falls_through_to_vlm(self):
+        ss = SubStep("turn", time_limit=10.0,
+                     yaw_delta_target=-math.radians(90.0))
+        out = apply_controllers(
+            ss=ss, state=_make_state(),
+            current_pos_xy=None, current_yaw=None,   # ← no pose
+            vlm_cmd=(0.0, 0.0, -0.2),
+            vx_max=0.6, vy_max=0.3, vyaw_max=0.6,
+        )
+        self.assertEqual(out.tag, "VLM ")
+        self.assertEqual(out.vyaw, -0.2)
+
     def test_turn_uses_min_floor(self):
         ss = SubStep("turn", time_limit=10.0,
                      yaw_delta_target=-math.radians(90.0))

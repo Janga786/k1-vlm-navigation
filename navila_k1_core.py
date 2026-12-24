@@ -351,9 +351,10 @@ def apply_controllers(
     """Decide what to actually send to the actuator this tick.
 
     Three cases (mutually exclusive):
-    - **TURN**: pure-turn sub-step + turn_controller on → bypass VLM
-      vx/vy/vyaw, drive ``vx=vy=0, vyaw = clip(K·(target − unwrap))`` with
-      a min-magnitude floor.
+    - **TURN**: pure-turn sub-step + turn_controller on + pose available →
+      bypass VLM vx/vy/vyaw, drive
+      ``vx=vy=0, vyaw = clip(K·(target − unwrap))`` with a min-magnitude
+      floor.
     - **HEAD**: proximity sub-step + heading_assist on + pose available →
       keep VLM's vx/vy and overlay
       ``vyaw += K·(bearing − yaw)`` clipped to ``vyaw_max``.
@@ -363,7 +364,9 @@ def apply_controllers(
     pure_turn = (ss.yaw_delta_target is not None
                   and ss.proximity_target is None)
 
-    if pure_turn and turn_controller:
+    # Without a pose the measured turn stays at zero, so this would turn until
+    # the time limit.
+    if pure_turn and turn_controller and current_yaw is not None:
         remaining = ss.yaw_delta_target - state.yaw_unwrap
         sign = 1.0 if remaining >= 0.0 else -1.0
         mag = max(turn_min_vyaw, abs(turn_kp * remaining))
