@@ -90,11 +90,13 @@ def parse_action_hold(text: str, duration: float = ACTION_DURATION,
     if (m := _FORWARD.search(text)):
         d = _len_to_meters(float(m["n"]), m["u"])
         vx = _clip(d / duration, VX_MAX)
-        return vx, 0.0, 0.0, f"forward {d:.2f}m", min(d / vx, HOLD_MAX)
+        hold = min(d / vx, HOLD_MAX) if vx > 0.0 else 0.0
+        return vx, 0.0, 0.0, f"forward {d:.2f}m", hold
     if (m := _BACKWARD.search(text)):
         d = _len_to_meters(float(m["n"]), m["u"])
         vx = _clip(d / duration, VX_MAX)
-        return -vx, 0.0, 0.0, f"backward {d:.2f}m", min(d / vx, HOLD_MAX)
+        hold = min(d / vx, HOLD_MAX) if vx > 0.0 else 0.0
+        return -vx, 0.0, 0.0, f"backward {d:.2f}m", hold
     if (m := _TURN.search(text)):
         a = _angle_to_rad(float(m["n"]), m["u"])
         sign = 1.0 if m["dir"].lower() == "left" else -1.0
