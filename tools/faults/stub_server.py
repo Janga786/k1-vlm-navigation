@@ -19,6 +19,7 @@ FAULT = sys.argv[1]
 DELAY_S, MODEL_S = float(sys.argv[2]), float(sys.argv[3])
 FAULT_FILE = Path(sys.argv[4])     # run.py reads the time of the fault here
 WRONG_MESSAGE = FAULT in ("zero_distance", "speed_is_nan")
+LATE_S = 2.2                       # longer than the relay's 1.5 s limit
 
 fault_at = float("inf")
 
@@ -51,6 +52,8 @@ real_send_msg = proto.send_msg
 
 def send_msg(sock, header, blob=b""):
     if header["type"] == "state" and time.monotonic() >= fault_at:
+        if FAULT == "replies_late":
+            time.sleep(LATE_S)
         if FAULT == "speed_is_nan":
             wrong_message()
             header["vx"] = float("nan")

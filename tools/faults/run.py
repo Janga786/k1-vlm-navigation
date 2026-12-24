@@ -36,9 +36,10 @@ LATER_S = 0.48     # each run breaks the part this much later than the run befor
                    # so at another point of the 0.4 s request cycle and of the move
 MODEL_S = 0.352    # one answer of the real model on an RTX 5090
 
-CASES = ["no_fault", "server_dies", "server_silent", "model_hangs",
-         "model_raises", "zero_distance", "speed_is_nan", "sigterm",
-         "camera_hangs", "camera_frozen"]
+CASES = ["no_fault", "server_dies", "server_silent", "replies_late",
+         "model_hangs", "model_raises", "zero_distance", "speed_is_nan",
+         "sigterm", "sigterm_camera_hangs", "camera_hangs",
+         "camera_feed_stops", "camera_frozen"]
 
 
 class Camera(ThreadingHTTPServer):
@@ -56,16 +57,19 @@ class Camera(ThreadingHTTPServer):
 class CameraHandler(BaseHTTPRequestHandler):
 
     def do_GET(self):
-        cam = self.server
-        if time.monotonic() < cam.fault_at or "camera" not in cam.fault:
+        cam, age = self.server, 0.0
+        broken_for = time.monotonic() - cam.fault_at
+        if broken_for < 0 or "camera" not in cam.fault:
             cam.count += 1
-        elif cam.fault == "camera_hangs":
+        elif cam.fault.endswith("camera_hangs"):
             cam.closed.wait()
             return
+        elif cam.fault == "camera_feed_stops":
+            age = broken_for      # robot_video_bridge.py reports this
         jpeg = io.BytesIO()
         Image.new("RGB", (640, 360), (cam.count % 256, 90, 90)).save(jpeg, "JPEG")
         self.send_response(200)
-        self.send_header("X-Frame-Age-Ms", "0")
+        self.send_header("X-Frame-Age-Ms", f"{age * 1000:.1f}")
         self.end_headers()
         self.wfile.write(jpeg.getvalue())
 
@@ -111,7 +115,9 @@ def run_case(src, fault, delay, window):
                 server.kill()
             elif fault == "server_silent":
                 server.send_signal(signal.SIGSTOP)
-            elif fault == "sigterm":
+            elif fault.startswith("sigterm"):
+                if fault == "sigterm_camera_hangs":
+                    time.sleep(0.5)      # now the relay waits for a picture
                 fault_at = time.monotonic()
                 relay.terminate()
             while relay.poll() is None and time.monotonic() < fault_at + window:
@@ -184,7 +190,7 @@ def main():
             note += f"  pauses while walking: {max(r[1] for r in results)}"
         elif args.fail_over is not None and max(times) > args.fail_over:
             failed = True
-        print(f"{fault:14s} {cells}   worst {max(times):6.2f}{note}", flush=True)
+        print(f"{fault:20s} {cells}   worst {max(times):6.2f}{note}", flush=True)
     sys.exit(failed)
 
 
