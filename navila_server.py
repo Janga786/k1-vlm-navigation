@@ -165,8 +165,8 @@ class Session:
              pose_yaw: Optional[float]) -> dict:
         """Advance the planner one tick, return a state dict for the laptop.
 
-        The laptop calls this at its main-loop rate (~10–20 Hz). Cheap
-        ops only — NaVILA inference runs in its own thread inside the
+        The laptop calls this once per --tick-period (0.4 s). Cheap ops
+        only — NaVILA inference runs in its own thread inside the
         VLMRunner.
         """
         now = time.perf_counter()
@@ -398,8 +398,8 @@ def handle_client(conn: socket.socket, addr: tuple, vlm: VLMRunner) -> None:
         except OSError:
             pass
         conn.close()
-        # Zero out cmd + stop VLM stop event so a stale state doesn't
-        # leak into the next session.
+        # Clear the stop flag so it doesn't leak into the next session.
+        # set_instruction() resets the command.
         if session is not None:
             session.vlm.clear_stop()
         print(f"[server] client {addr} disconnected")
@@ -422,10 +422,10 @@ def main() -> None:
     ap.add_argument("--io-timeout", type=float, default=60.0,
                      help="Per-connection socket read timeout (s).")
     ap.add_argument("--load-8bit", action="store_true",
-                     help="Load the VLM int8 (~9GB vs ~17GB fp16). Benchmark-"
-                          "blessed (replay arbiter: 7.1%% action drift, 100%% "
-                          "agreement on success episodes). fp16 stays the "
-                          "default for deploy.")
+                     help="Load the VLM int8 (~9GB vs ~17GB fp16). Replaying "
+                          "benchmark episodes showed 7.1%% action drift and "
+                          "100%% agreement on success episodes. fp16 stays "
+                          "the default for deploy.")
     args = ap.parse_args()
 
     print(f"[server] loading NaVILA from {args.model_path} (this is slow)...",

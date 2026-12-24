@@ -19,7 +19,8 @@ Three operating modes
                     validate NaVILA's outputs against the ZED's view.
 - ``--mode live``   Send Move() at SEND_HZ. Switches to kWalking on
                     start, kPrepare on exit (so the robot stays standing).
-                    KILL the process to stop.
+                    Ctrl-C to stop. Not kill: that leaves the robot in
+                    kWalking.
 
 Image source (``--image-source``)
 ==================================

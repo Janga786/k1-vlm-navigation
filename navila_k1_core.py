@@ -478,8 +478,8 @@ class VLMRunner:
         # (same fix as vlm_server_bridge.py, 2026-06-05)
         kwargs = {"attn_implementation": "sdpa"}
         if load_8bit:
-            # int8 = ~9GB vs ~17GB fp16; benchmark-blessed (replay arbiter:
-            # 7.1% action drift, 100% agreement on success episodes).
+            # int8 = ~9GB vs ~17GB fp16. Replaying benchmark episodes showed
+            # 7.1% action drift and 100% agreement on success episodes.
             kwargs["load_8bit"] = True
         self.tokenizer, self.model, self.image_processor, _ = load_pretrained_model(
             str(self.model_path), model_base=None, model_name=model_name,

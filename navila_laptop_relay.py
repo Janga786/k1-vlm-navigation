@@ -450,7 +450,8 @@ def main() -> None:
     ap.add_argument("--send-hz", type=float, default=20.0,
                      help="Move() send rate inside LiveActuator.")
     ap.add_argument("--watchdog-seconds", type=float, default=1.5,
-                     help="LiveActuator zeroes cmd if planner update older.")
+                     help="Send zero if the server has not answered for this "
+                          "long.")
 
     # image source
     ap.add_argument("--image-source",
@@ -463,7 +464,7 @@ def main() -> None:
                      help="MJPEG single-frame endpoint (use this if the ZED is plugged "
                           "into the K1 onboard PC, not the laptop). MUST be /frame.jpg, "
                           "NOT /stream: a single GET+read() never returns on the infinite "
-                          "multipart /stream and freezes the VLM buffer (audit rank 1, BLOCKER).")
+                          "multipart /stream and freezes the VLM buffer.")
     ap.add_argument("--zed-resolution", default="VGA")
     ap.add_argument("--zed-fps", type=int, default=30)
     ap.add_argument("--jpeg-quality", type=int, default=80,
@@ -501,8 +502,8 @@ def main() -> None:
 
     # cadence
     ap.add_argument("--tick-period", type=float, default=0.4,
-                     help="How often to send a frame+poll to the server. "
-                          "NaVILA runs at ~1Hz so 0.4s leaves room.")
+                     help="How often to send a frame and ask the server for "
+                          "the current command (s).")
     ap.add_argument("--display-hz", type=float, default=20.0,
                      help="HUD refresh rate.")
     ap.add_argument("--max-seconds", type=float, default=300.0,
@@ -558,8 +559,8 @@ def main() -> None:
             "  Fix (unlock + bridge the raw feed; required once per robot boot):\n"
             "      bash ~/k1_qr_nav_ws/camera_up.sh\n"
             "  then verify:  curl http://<robot-ip>:8080/status\n"
-            "  (runbook §0; doctrine 2026-07-06: StartVisionService NOFACE "
-            "unlock + /boostercamera/head/raw/rgb)")
+            "  (camera_up.sh calls StartVisionService with face detection "
+            "off,\n   then serves /boostercamera/head/raw/rgb)")
     last_grab_ms = (time.perf_counter() - t_grab0) * 1000
     remote.set_frame_jpeg(encode_jpeg(first_frame, args.jpeg_quality))
 
