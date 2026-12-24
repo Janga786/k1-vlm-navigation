@@ -393,6 +393,12 @@ def apply_controllers(
 # ============================================================================
 
 
+# How long a command stays valid after its own hold time, while the model works
+# on the next answer. One answer takes about 352 ms on the GPU used (RTX 5090).
+# If an answer takes longer than this, the robot pauses until it arrives.
+CMD_GRACE_S = 1.5
+
+
 class VLMRunner:
     """NaVILA inference loop on a rolling 8-frame head-camera buffer.
 
@@ -426,6 +432,7 @@ class VLMRunner:
 
         self._lock = threading.Lock()
         self._cmd = (0.0, 0.0, 0.0)
+        self._cmd_expires_at = 0.0
         self._label = "(waiting on first vlm result)"
         self._raw_text = ""
         self._inf_count = 0
@@ -494,7 +501,13 @@ class VLMRunner:
                 self._frame_buffer.append(img)
 
     def get_command(self) -> tuple[float, float, float]:
+        """The current command, or zero if the next answer is overdue.
+
+        A model that hangs or raises publishes nothing, so without the expiry
+        its last command would stay in force."""
         with self._lock:
+            if time.perf_counter() >= self._cmd_expires_at:
+                return (0.0, 0.0, 0.0)
             return self._cmd
 
     def set_instruction(self, text: str) -> None:
@@ -543,9 +556,10 @@ class VLMRunner:
         with self._frame_lock:
             return list(self._frame_buffer)
 
-    def _publish(self, vx, vy, vyaw, label, raw, inf_ms):
+    def _publish(self, vx, vy, vyaw, label, raw, inf_ms, hold_s):
         with self._lock:
             self._cmd = (vx, vy, vyaw)
+            self._cmd_expires_at = time.perf_counter() + hold_s + CMD_GRACE_S
             self._label = label
             self._raw_text = raw
             self._inf_count += 1
@@ -594,7 +608,15 @@ class VLMRunner:
             vy = max(-self.vy_max, min(self.vy_max, vy))
             vyaw = max(-self.vyaw_max, min(self.vyaw_max, vyaw))
 
-            self._publish(vx, vy, vyaw, label, raw, inf_ms)
+            # If the runner caps re-clipped below the parse-level caps, stretch
+            # the hold so displacement (speed x time) is preserved.
+            p_vx, _, p_vyaw, _, _ = parse_action_hold(raw, self.action_duration)
+            if abs(vyaw) > 1e-6 and abs(p_vyaw) > abs(vyaw):
+                hold_s = min(hold_s * abs(p_vyaw) / abs(vyaw), 6.0)
+            elif abs(vx) > 1e-6 and abs(p_vx) > abs(vx):
+                hold_s = min(hold_s * abs(p_vx) / abs(vx), 6.0)
+
+            self._publish(vx, vy, vyaw, label, raw, inf_ms, hold_s)
             print(f"[VLM #{self._inf_count:03d} {inf_ms:5.0f}ms] "
                   f"task={instruction!r}\n"
                   f"            raw={raw!r}\n"
@@ -610,13 +632,7 @@ class VLMRunner:
             # for its computed duration before the next inference so a clipped
             # turn/forward finishes its commanded displacement. Bail out early
             # if the sub-step advances (instruction change) or we're shutting
-            # down. If the runner caps re-clipped below the parse-level caps,
-            # stretch the hold so displacement (speed x time) is preserved.
-            p_vx, _, p_vyaw, _, _ = parse_action_hold(raw, self.action_duration)
-            if abs(vyaw) > 1e-6 and abs(p_vyaw) > abs(vyaw):
-                hold_s = min(hold_s * abs(p_vyaw) / abs(vyaw), 6.0)
-            elif abs(vx) > 1e-6 and abs(p_vx) > abs(vx):
-                hold_s = min(hold_s * abs(p_vx) / abs(vx), 6.0)
+            # down.
             hold_until = time.perf_counter() + hold_s
             while (not self._abort.is_set()
                    and time.perf_counter() < hold_until
