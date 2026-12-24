@@ -53,6 +53,7 @@ from __future__ import annotations
 
 import argparse
 import io
+import math
 import signal
 import socket
 import sys
@@ -103,6 +104,33 @@ class RemoteState:
     # Network status (set by the tick thread, not the server)
     connection_lost: bool = False
     last_error: Optional[str] = None
+
+
+def parse_state(resp: dict) -> RemoteState:
+    """Build a RemoteState from a ``state`` reply. Raises if a field is missing
+    or unreadable, or if a speed is not a finite number."""
+    state = RemoteState(
+        vx=float(resp["vx"]),
+        vy=float(resp["vy"]),
+        vyaw=float(resp["vyaw"]),
+        tag=resp.get("tag", ""),
+        label=resp.get("label", ""),
+        raw=resp.get("raw", ""),
+        step_idx=int(resp.get("step_idx", 0)),
+        step_total=int(resp.get("step_total", 0)),
+        step_instruction=resp.get("step_instruction", ""),
+        done_reason=resp.get("done_reason"),
+        all_done=bool(resp.get("all_done")),
+        drain_done=bool(resp.get("drain_done")),
+        vlm_stop=bool(resp.get("vlm_stop")),
+        inf_count=int(resp.get("inf_count", 0)),
+        inf_ms=float(resp.get("inf_ms", 0.0)),
+        buffer_size=int(resp.get("buffer_size", 0)),
+        last_update_at=time.perf_counter(),
+    )
+    if not all(map(math.isfinite, (state.vx, state.vy, state.vyaw))):
+        raise ValueError(f"speed is not a number: {resp}")
+    return state
 
 
 class RemoteVLMClient:
@@ -230,7 +258,11 @@ class RemoteVLMClient:
             try:
                 proto.send_msg(self.sock, header, blob=jpeg or b"")
                 resp, _ = proto.recv_msg(self.sock)
-            except (ConnectionError, socket.timeout, OSError) as e:
+                new_state = (parse_state(resp) if resp.get("type") == "state"
+                             else None)
+            except Exception as e:
+                # The link is down, or a reply can't be trusted. The main loop
+                # sees connection_lost, sends zero and ends the session.
                 with self._state_lock:
                     self._state.connection_lost = True
                     self._state.last_error = repr(e)
@@ -239,26 +271,9 @@ class RemoteVLMClient:
                       flush=True)
                 return
 
-            if resp.get("type") == "state":
+            if new_state is not None:
                 with self._state_lock:
-                    self._state.vx = float(resp["vx"])
-                    self._state.vy = float(resp["vy"])
-                    self._state.vyaw = float(resp["vyaw"])
-                    self._state.tag = resp.get("tag", "")
-                    self._state.label = resp.get("label", "")
-                    self._state.raw = resp.get("raw", "")
-                    self._state.step_idx = int(resp.get("step_idx", 0))
-                    self._state.step_total = int(resp.get("step_total", 0))
-                    self._state.step_instruction = resp.get(
-                        "step_instruction", "")
-                    self._state.done_reason = resp.get("done_reason")
-                    self._state.all_done = bool(resp.get("all_done"))
-                    self._state.drain_done = bool(resp.get("drain_done"))
-                    self._state.vlm_stop = bool(resp.get("vlm_stop"))
-                    self._state.inf_count = int(resp.get("inf_count", 0))
-                    self._state.inf_ms = float(resp.get("inf_ms", 0.0))
-                    self._state.buffer_size = int(resp.get("buffer_size", 0))
-                    self._state.last_update_at = time.perf_counter()
+                    self._state = new_state
                 if resp.get("step_advanced"):
                     print(f"[remote] sub-step advanced → "
                           f"{resp.get('step_idx')}/{resp.get('step_total')}  "
@@ -397,6 +412,8 @@ def draw_hud(pil_img: Image.Image, state: RemoteState, mode: str,
 
 
 def _clip(v: float, cap: float) -> float:
+    if not math.isfinite(v):     # min() and max() would turn a NaN into cap
+        return 0.0
     return max(-cap, min(cap, v))
 
 
