@@ -120,10 +120,23 @@ python navila_laptop_relay.py --mode live \
 While the HUD is up:
 - press **`q`** for an emergency stop (zeros `Move`, then returns K1 to `kPrepare` so it
   stays standing — it does NOT go limp; `kDamping` is never sent. Closes the socket, exits)
-- **Ctrl-C** does the same via SIGINT
-- if the desktop crashes / Tailscale drops, the laptop's tick thread errors
-  out within `--io-timeout` seconds AND the `LiveActuator` watchdog
-  zeroes the cmd within 1.5 s — either way the robot stops
+- **Ctrl-C** and `kill` do the same. While a camera fetch hangs, all three can
+  take up to 2 s
+- if the connection drops, the relay sends zero and ends the session
+- if the server stops answering, or its replies are late, the relay sends zero
+  once the latest answer belongs to a request older than 1.5 s
+  (`--watchdog-seconds`). After 2.5 s without a reply it ends the session
+  (`--io-timeout`)
+- if the model hangs, the server still answers. It answers zero once the last
+  command has expired: the length of the move plus 1.5 s
+- if the camera goes quiet, `robot_video_bridge.py` serves its last picture and
+  reports how old it is. The relay rejects a picture older than 2 s, and sends
+  zero 3 s after the last good one (`--camera-stale-seconds`), so after about
+  5 s. A bridge that sends no `X-Frame-Age-Ms` header skips this check
+- **a camera that keeps sending one old picture is not noticed.** The age counts
+  from when the picture reached the bridge, so it also misses pictures that
+  arrive there late
+- all of this is tested against a fake robot only, see [README.md](README.md)
 
 ## HUD layout
 
@@ -144,10 +157,11 @@ While the HUD is up:
 └──────────────────────────────────────────────────────────────┘
 ```
 
-- `link_age` is "seconds since the last server response."  Watch this —
-  if it climbs above 1 s, your link is slow or NaVILA is wedged.
-- `inf#` is the cumulative NaVILA inference count; it should tick up about
-  once per second.
+- `link_age` is the time since the relay sent the request that the latest answer
+  belongs to. If it climbs above 1 s, the link or the server is slow. It says
+  nothing about the model.
+- `inf#` is the cumulative NaVILA inference count. It goes up once per move, so
+  every 2 to 6.5 s. If it stops, NaVILA is wedged.
 
 ## Image-source decision tree
 
@@ -164,7 +178,7 @@ The laptop doesn't have the ZED plugged in — it's on the K1.  Two options:
    grab it from Stereolabs's release page when you need it.
    NOTE: with `--image-source zed`, ALSO set `NAVILA_UNDISTORT=0`. `prep_frame()`
    undistorts using the BoosterMipi head-cam intrinsics, which are WRONG for ZED
-   optics and corrupt the geometry NaVILA sees (audit rank 9). The ZED SDK already
+   optics and corrupt the geometry NaVILA sees. The ZED SDK already
    rectifies its own frames. The BoosterMipi (default deploy cam) keeps `NAVILA_UNDISTORT=1`.
 
 For end-to-end smoke testing without any camera, use
@@ -172,6 +186,9 @@ For end-to-end smoke testing without any camera, use
 `--image-source dir --image-dir recorded_frames/`.
 
 ## Latency budget
+
+These are estimates, not measurements, except the NaVILA row. That one comes
+from the May 2026 recording, which shows 352 to 355 ms per answer.
 
 | stage | budget | notes |
 |---|---|---|
@@ -186,8 +203,8 @@ The relay's `--tick-period` defaults to 0.4 s — that's how often a fresh
 frame is pushed to the server.  Anything between 0.3 and 0.6 s is fine;
 go lower only if your link is fast.
 
-NaVILA already throttles itself at ~1 Hz inference; sending more frames
-than that just refreshes the rolling buffer, which is harmless.
+NaVILA starts a new answer only when the last move has finished. Extra frames
+just refresh the 8-frame buffer, which then covers less time.
 
 ## Pre-flight pyramid (before going live)
 
@@ -195,7 +212,7 @@ Climb each rung — don't skip:
 
 1. **Unit tests on the desktop:**
    `cd experiments/navila && python -m unittest discover tests -v`
-   (73 tests, ~5 s.)
+   (87 tests, ~11 s. Needs `requirements-test.txt`.)
 2. **Server boots:**  start `navila_server.py`; confirm the "NaVILA ready"
    line shows up.  This catches checkpoint / CUDA / torch issues.
 3. **Print-mode smoke test (laptop, no robot):**  `--mode print
@@ -210,16 +227,31 @@ Climb each rung — don't skip:
    1.5 s of `q` press.
 6. **Then** try the multi-step instructions.
 
+## Smaller limits
+
+- A move runs on while the model works on the next answer. At 0.4 m/s and 352 ms
+  that is about 0.14 m too far.
+- If odometry freezes, the turn controller keeps turning until the step's time
+  limit. Both are off by default.
+- The relay does not check the return code of `Move()`.
+- On a slow link the robot pauses between answers. That starts when request and
+  reply together take more than about 0.75 s: a command is used until the next
+  reply comes, so it gets about two round trips old, and the limit is 1.5 s.
+- When a camera fetch hangs, the robot is stopped within 2 s, told to walk once
+  more, and stopped for good within 4 s.
+- If two steps in a row have the same text and the first one ends in the middle
+  of a move, the robot stands still for the rest of that move, up to 6 s.
+
 ## Troubleshooting
 
 | symptom | likely cause | fix |
 |---|---|---|
 | `[remote] connecting to ...` hangs | desktop firewall, wrong IP, or server not running | check `ss -tlnp` on desktop, `tailscale ping <desktop>` on laptop |
 | `connection refused` | server not started | bring `navila_server.py` up first |
-| `[remote] network error: timed out` | NaVILA hung, Tailscale exit-node issue | restart server; check `--io-timeout`; `tailscale status` |
+| `[remote] network error: timed out` | server process hung, Tailscale exit-node issue | restart server; check `--io-timeout`; `tailscale status` |
 | HUD says "buf=0" forever | the laptop is sending frames but the server isn't decoding | check JPEG quality / corrupted JPEGs; pass `--jpeg-quality 90` |
 | robot drifts left/right on "walk forward" | known NaVILA bias; no heading assist without pose | acceptable for short distances; needed a `PoseSource` for assist |
-| robot spins on a "turn left N deg" | `--turn-controller` is on but no pose source | turn it off (`--no-turn-controller`, the default) OR plumb pose |
+| robot keeps turning on a "turn left N deg" | `--turn-controller` is on and the odometry is wrong or has stopped updating | turn it off (`--no-turn-controller`, the default) |
 | `import booster_robotics_sdk_python: No module named ...` | SDK wheel not available for your arch | run `./setup_laptop.sh` again with the source-build fallback, or `--mode print` |
 | HUD window doesn't appear | running headless / X forward not set | pass `--no-display` to fall back to console |
 
