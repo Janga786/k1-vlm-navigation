@@ -1,0 +1,19 @@
+code: bd0fb9e
+machine: AMD Ryzen 9 9950X3D 16-Core Processor, Linux, Python 3.13.18
+date: 2026-12-24
+stub model: 352 ms per answer. Watched for 25 s after the fault.
+
+Seconds from the fault to the last moving command
+no_fault              21.75  21.29  20.80  20.34  19.85   worst  21.75  pauses while walking: 0
+server_dies            0.15   0.07   0.00   0.31   0.22   worst   0.31
+server_silent          1.25   1.16   1.13   1.43   1.33   worst   1.43
+replies_late           1.28   1.16   1.48   1.43   1.37   worst   1.48
+model_hangs            3.34   2.51   2.38   1.55   3.48   worst   3.48
+model_raises           3.36   2.87   2.41   1.93   3.52   worst   3.52
+zero_distance          0.33   0.33   0.32   0.33   0.06   worst   0.33
+speed_is_nan           0.00   0.00   0.00   0.00   0.00   worst   0.00
+sigterm                0.00   0.02   0.00   0.00   0.01   worst   0.02
+sigterm_camera_hangs   1.09   1.06   0.98   1.25   1.22   worst   1.25
+camera_hangs           3.69   3.61   3.53   3.85   3.76   worst   3.85
+camera_feed_stops      4.74   4.70   4.63   4.94   4.91   worst   4.94
+camera_frozen         21.79  21.31  20.83  20.35  19.87   worst  21.79
