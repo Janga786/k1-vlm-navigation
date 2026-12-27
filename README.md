@@ -104,6 +104,6 @@ The MuJoCo simulation ([clip](docs/demo_third_person.mp4), [details](docs/simula
 
 ## Credits and license
 
-Built at Fort Lewis College in summer 2026, advisor Dr. Yiyan Li. NaVILA, its weights and the Booster SDK have their own licenses and are not in this repo. The [receipt for the live run](https://github.com/Janga786/k1-navila-research/blob/main/receipts/media/LIVE_EPISODE_RECEIPT.md) is in [k1-navila-research](https://github.com/Janga786/k1-navila-research), with a simulated benchmark of the same model.
+Built at Fort Lewis College from May to August 2026, advisor Dr. Yiyan Li. NaVILA, its weights and the Booster SDK have their own licenses and are not in this repo. The [receipt for the live run](https://github.com/Janga786/k1-navila-research/blob/main/receipts/media/LIVE_EPISODE_RECEIPT.md) is in [k1-navila-research](https://github.com/Janga786/k1-navila-research), with a simulated benchmark of the same model.
 
 My code is under the MIT license, see [LICENSE](LICENSE).
