@@ -1,11 +1,12 @@
 #!/bin/bash
-# Bring up the K1 head-camera HTTP feed for NaVILA deploy — the SUPPORTED way,
-# per K1_Tutorial/Head_Camera.md.
+# Bring up the K1 head-camera HTTP feed for NaVILA deploy, per
+# K1_Tutorial/Head_Camera.md. Older path (2026-06-30):
+# Physical_Robot/README.md replaced it on 2026-07-06.
 #
-# CONTENT-RATE FIX (2026-06-30 deep-dive, ~/Desktop/CAMERA_FRAMERATE_REPORT.md):
+# Content rate, measured 2026-06-30:
 # /booster_video_stream sends MESSAGES at 10 fps but its CONTENT changes only ~0.4 fps -- the
 # publisher re-emits the SAME JPEG buffer on a timer (a stale-buffer republish). For real-time
-# nav we bridge a callback-driven topic. RELIABILITY BEATS RATE (2026-06-30 reliability deep-dive):
+# nav we bridge a callback-driven topic. Reliability matters more than rate (measured 2026-06-30):
 # the rectified /boostercamera/head/rgb is CPU-gated on the loaded 4-core Tegra and STALLS 10-34 s to
 # 0 fps (it degraded 8.7->0.2->0 across runs); the raw topic is flaky (0-msg cold starts). The ONLY
 # feed whose delivery FLOOR NEVER hit 0 (max stall <=0.6 s) is /booster_video_stream -- so it's the
@@ -19,7 +20,7 @@
 # Run FROM the deploy box:  bash bringup_camera.sh
 # Exit 0 = live feed. Exit 2 = no/frozen frame -> see tail message. Exit 1 = unreachable.
 set -u
-ROBOT=${ROBOT:-192.168.10.102}
+ROBOT=${ROBOT:?set ROBOT to the robot address}
 PW=${PW:?set PW to the robot password}
 PORT=${PORT:-8080}
 TOPIC=${TOPIC:-/booster_video_stream}    # RELIABLE feed -- delivery floor never hits 0 (see header); override with TOPIC=...

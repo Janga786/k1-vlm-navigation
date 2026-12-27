@@ -1,3 +1,6 @@
+# Version record of the GPU machine, not an install list: torch 2.1.2+cu118 is not on PyPI,
+# and NaVILA needs its own llava package instead of the one pinned here.
+# The tests need only requirements-test.txt.
 accelerate==0.21.0
 bitsandbytes==0.45.5
 gradio==4.16.0

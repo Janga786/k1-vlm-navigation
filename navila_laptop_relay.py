@@ -37,14 +37,16 @@ Powered-robot dry-run (no motion) with the on-robot camera bridge
 (``--net`` = LOCAL interface NAME for FastDDS, e.g. 'eno1' — never an IP)::
 
     python navila_laptop_relay.py --mode dry \\
-        --image-source mjpeg --net eno1 \\
+        --image-source mjpeg --mjpeg-url http://<robot-ip>:8080/frame.jpg \\
+        --net eno1 \\
         --server localhost \\
         --instruction "walk forward 3 meters | turn left 90 deg"
 
 Live deploy::
 
     python navila_laptop_relay.py --mode live \\
-        --image-source mjpeg --net eno1 \\
+        --image-source mjpeg --mjpeg-url http://<robot-ip>:8080/frame.jpg \\
+        --net eno1 \\
         --server localhost \\
         --instruction "walk to the chair | turn right 90 deg | walk forward"
 """
@@ -53,6 +55,7 @@ from __future__ import annotations
 
 import argparse
 import io
+import math
 import signal
 import socket
 import sys
@@ -99,10 +102,37 @@ class RemoteState:
     inf_count: int = 0
     inf_ms: float = 0.0
     buffer_size: int = 0
-    last_update_at: float = 0.0
+    last_update_at: float = 0.0    # when the relay asked for this state
     # Network status (set by the tick thread, not the server)
     connection_lost: bool = False
     last_error: Optional[str] = None
+
+
+def parse_state(resp: dict, asked_at: float) -> RemoteState:
+    """Build a RemoteState from a ``state`` reply. Raises if a field is missing
+    or unreadable, or if a speed is not a finite number."""
+    state = RemoteState(
+        vx=float(resp["vx"]),
+        vy=float(resp["vy"]),
+        vyaw=float(resp["vyaw"]),
+        tag=resp.get("tag", ""),
+        label=resp.get("label", ""),
+        raw=resp.get("raw", ""),
+        step_idx=int(resp.get("step_idx", 0)),
+        step_total=int(resp.get("step_total", 0)),
+        step_instruction=resp.get("step_instruction", ""),
+        done_reason=resp.get("done_reason"),
+        all_done=bool(resp.get("all_done")),
+        drain_done=bool(resp.get("drain_done")),
+        vlm_stop=bool(resp.get("vlm_stop")),
+        inf_count=int(resp.get("inf_count", 0)),
+        inf_ms=float(resp.get("inf_ms", 0.0)),
+        buffer_size=int(resp.get("buffer_size", 0)),
+        last_update_at=asked_at,
+    )
+    if not all(map(math.isfinite, (state.vx, state.vy, state.vyaw))):
+        raise ValueError(f"speed is not a number: {resp}")
+    return state
 
 
 class RemoteVLMClient:
@@ -227,10 +257,17 @@ class RemoteVLMClient:
                 "pose_xy": list(pose_xy) if pose_xy is not None else None,
                 "pose_yaw": pose_yaw,
             }
+            # A command's age counts from the request, not from the arrival of
+            # the reply. A reply that was held up on the way is old already.
+            asked_at = time.perf_counter()
             try:
                 proto.send_msg(self.sock, header, blob=jpeg or b"")
                 resp, _ = proto.recv_msg(self.sock)
-            except (ConnectionError, socket.timeout, OSError) as e:
+                new_state = (parse_state(resp, asked_at)
+                             if resp.get("type") == "state" else None)
+            except Exception as e:
+                # The link is down, or a reply can't be trusted. The main loop
+                # sees connection_lost, sends zero and ends the session.
                 with self._state_lock:
                     self._state.connection_lost = True
                     self._state.last_error = repr(e)
@@ -239,26 +276,9 @@ class RemoteVLMClient:
                       flush=True)
                 return
 
-            if resp.get("type") == "state":
+            if new_state is not None:
                 with self._state_lock:
-                    self._state.vx = float(resp["vx"])
-                    self._state.vy = float(resp["vy"])
-                    self._state.vyaw = float(resp["vyaw"])
-                    self._state.tag = resp.get("tag", "")
-                    self._state.label = resp.get("label", "")
-                    self._state.raw = resp.get("raw", "")
-                    self._state.step_idx = int(resp.get("step_idx", 0))
-                    self._state.step_total = int(resp.get("step_total", 0))
-                    self._state.step_instruction = resp.get(
-                        "step_instruction", "")
-                    self._state.done_reason = resp.get("done_reason")
-                    self._state.all_done = bool(resp.get("all_done"))
-                    self._state.drain_done = bool(resp.get("drain_done"))
-                    self._state.vlm_stop = bool(resp.get("vlm_stop"))
-                    self._state.inf_count = int(resp.get("inf_count", 0))
-                    self._state.inf_ms = float(resp.get("inf_ms", 0.0))
-                    self._state.buffer_size = int(resp.get("buffer_size", 0))
-                    self._state.last_update_at = time.perf_counter()
+                    self._state = new_state
                 if resp.get("step_advanced"):
                     print(f"[remote] sub-step advanced → "
                           f"{resp.get('step_idx')}/{resp.get('step_total')}  "
@@ -397,6 +417,8 @@ def draw_hud(pil_img: Image.Image, state: RemoteState, mode: str,
 
 
 def _clip(v: float, cap: float) -> float:
+    if not math.isfinite(v):     # min() and max() would turn a NaN into cap
+        return 0.0
     return max(-cap, min(cap, v))
 
 
@@ -425,15 +447,14 @@ def main() -> None:
     ap.add_argument("--mode", choices=["print", "dry", "live"],
                      default="print")
     ap.add_argument("--net", type=str, default="eno1",
-                     help="LOCAL network INTERFACE NAME for the SDK's ChannelFactory "
-                          "(NOT the robot IP). Verified 2026-06-15: 'eno1' (this box's "
-                          "192.168.10.10 wired NIC) clears the FastDDS 'whitelist filtered "
-                          "out' error and GetMode reaches the robot. The old default "
-                          "192.168.10.102 (robot IP) was the live-mode blocker.")
+                     help="Name of this machine's wired network interface, for the "
+                          "SDK. Not the robot's address: FastDDS then filters "
+                          "the traffic out.")
     ap.add_argument("--send-hz", type=float, default=20.0,
                      help="Move() send rate inside LiveActuator.")
     ap.add_argument("--watchdog-seconds", type=float, default=1.5,
-                     help="LiveActuator zeroes cmd if planner update older.")
+                     help="Send zero if the latest answer is to a request older "
+                          "than this (s).")
 
     # image source
     ap.add_argument("--image-source",
@@ -443,11 +464,10 @@ def main() -> None:
                      default=Path.home() / "Projects/k1_research/experiments/vla/test_image.jpg")
     ap.add_argument("--image-dir", type=Path)
     ap.add_argument("--mjpeg-url", type=str,
-                     default="http://192.168.10.102:8080/frame.jpg",
                      help="MJPEG single-frame endpoint (use this if the ZED is plugged "
                           "into the K1 onboard PC, not the laptop). MUST be /frame.jpg, "
                           "NOT /stream: a single GET+read() never returns on the infinite "
-                          "multipart /stream and freezes the VLM buffer (audit rank 1, BLOCKER).")
+                          "multipart /stream and freezes the VLM buffer.")
     ap.add_argument("--zed-resolution", default="VGA")
     ap.add_argument("--zed-fps", type=int, default=30)
     ap.add_argument("--jpeg-quality", type=int, default=80,
@@ -485,8 +505,8 @@ def main() -> None:
 
     # cadence
     ap.add_argument("--tick-period", type=float, default=0.4,
-                     help="How often to send a frame+poll to the server. "
-                          "NaVILA runs at ~1Hz so 0.4s leaves room.")
+                     help="How often to send a frame and ask the server for "
+                          "the current command (s).")
     ap.add_argument("--display-hz", type=float, default=20.0,
                      help="HUD refresh rate.")
     ap.add_argument("--max-seconds", type=float, default=300.0,
@@ -541,9 +561,9 @@ def main() -> None:
             "HTTP bridge is not running.\n"
             "  Fix (unlock + bridge the raw feed; required once per robot boot):\n"
             "      bash ~/k1_qr_nav_ws/camera_up.sh\n"
-            "  then verify:  curl http://192.168.10.102:8080/status\n"
-            "  (runbook §0; doctrine 2026-07-06: StartVisionService NOFACE "
-            "unlock + /boostercamera/head/raw/rgb)")
+            "  then verify:  curl http://<robot-ip>:8080/status\n"
+            "  (camera_up.sh calls StartVisionService with face detection "
+            "off,\n   then serves /boostercamera/head/raw/rgb)")
     last_grab_ms = (time.perf_counter() - t_grab0) * 1000
     remote.set_frame_jpeg(encode_jpeg(first_frame, args.jpeg_quality))
 
@@ -554,36 +574,37 @@ def main() -> None:
     print(f"[laptop] caps vx<={args.vx_max} vy<={args.vy_max} "
           f"vyaw<={args.vyaw_max}", flush=True)
     print(f"[laptop] instruction = {args.instruction!r}", flush=True)
-    actuator.init()
-    # Pose AFTER actuator init (dry/live own the ChannelFactory; print mode
-    # makes the odometry source init its own channel).
-    pose = make_pose_source(args.pose, args.net, args.mode)
-    if args.mode == "live":
-        print("[laptop] LIVE mode — K1 IS WALKING. press 'q' or Ctrl-C "
-              "to emergency-stop.", flush=True)
 
-    remote.start_ticking()
-
-    # --- Ctrl-C → set a flag so the finally block runs cleanly --------------
+    # --- Ctrl-C or kill → set a flag so the finally block runs cleanly -------
+    # Installed before init(), which puts the robot in walking mode.
     stop_requested = threading.Event()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(sig, lambda *_: stop_requested.set())
 
-    def _sigint(_signum, _frame):
-        if not stop_requested.is_set():
-            print("\n[laptop] SIGINT — emergency stopping ...", flush=True)
-        stop_requested.set()
-
-    signal.signal(signal.SIGINT, _sigint)
-
-    # --- main loop -----------------------------------------------------------
-    t0 = time.perf_counter()
-    next_grab = time.perf_counter()
-    next_print = time.perf_counter() + 1.0
     last_frame = first_frame
-    last_grab_ok = time.perf_counter()
     live_camera = args.image_source in ("mjpeg", "zed")
-    exit_reason = "normal"
+    exit_reason = "Ctrl-C or kill"   # every other way out sets its own reason
+    pose = None
 
+    # init() is outside the try on purpose. If it refuses, the robot is not
+    # walking, and the kPrepare in shutdown() could move a robot that is not
+    # standing.
+    actuator.init()
     try:
+        # Pose AFTER actuator init (dry/live own the ChannelFactory; print mode
+        # makes the odometry source init its own channel).
+        pose = make_pose_source(args.pose, args.net, args.mode)
+        if args.mode == "live":
+            print("[laptop] LIVE mode — K1 IS WALKING. press 'q' or Ctrl-C "
+                  "to emergency-stop.", flush=True)
+
+        remote.start_ticking()
+
+        # --- main loop -------------------------------------------------------
+        t0 = time.perf_counter()
+        next_grab = time.perf_counter()
+        next_print = time.perf_counter() + 1.0
+        last_grab_ok = time.perf_counter()
         while not stop_requested.is_set():
             now = time.perf_counter()
 
@@ -600,6 +621,11 @@ def main() -> None:
                     print(f"[laptop] image grab failed: {e!r}",
                           file=sys.stderr)
                 next_grab = now + args.tick_period
+                # The fetch can block for 2 s. The checks below need the time
+                # as it is after it, and a stop may have come meanwhile.
+                now = time.perf_counter()
+                if stop_requested.is_set():
+                    break
             pose_xy, pose_yaw = pose.read()
             if pose_xy is not None or pose_yaw is not None:
                 remote.set_pose(pose_xy, pose_yaw)
@@ -652,8 +678,8 @@ def main() -> None:
 
             # 7) Periodic console line (HUD-less fallback / log).
             if now >= next_print:
-                # Pose display is the odometry-validation instrument (runbook
-                # ladder): with --pose odom, x/y/theta must track real motion.
+                # Shown to check the odometry: with --pose odom, x, y and yaw
+                # must follow the real motion.
                 if pose_xy is None and pose_yaw is None:
                     pose_str = ("pose=off" if args.pose == "none"
                                 else "pose=WAITING (no odom msg yet)")
@@ -677,9 +703,6 @@ def main() -> None:
             sleep_s = max(0.005, 1.0 / max(args.display_hz, 1.0))
             time.sleep(sleep_s)
 
-    except KeyboardInterrupt:
-        # Belt-and-suspenders; our SIGINT handler should usually run first.
-        exit_reason = "KeyboardInterrupt"
     except Exception as e:
         exit_reason = f"crash: {e!r}"
         import traceback
@@ -705,7 +728,8 @@ def main() -> None:
         except Exception:
             pass
         try:
-            pose.close()
+            if pose is not None:
+                pose.close()
         except Exception:
             pass
         if cv2 is not None and not args.no_display:

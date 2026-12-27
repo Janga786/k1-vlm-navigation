@@ -1,271 +1,109 @@
-# NaVILA → K1: VLM-driven humanoid navigation
+# Relay between a walking robot and a model server
 
-A pretrained vision-language navigation model (NaVILA, 8B parameters) looks through the Booster
-K1 humanoid's head camera, emits natural-language navigation actions at about 1 Hz, and a
-multi-step planner plus two small classical controllers turn those actions into velocity
-commands. The same "brain" drives either a simulated K1 in MuJoCo or the real K1.
+A navigation model runs on a GPU. The robot is somewhere else on the network. This relay sends the robot's camera pictures to the model and brings the speed commands back. This page is mostly about what happens when one part stops.
 
-**What I built:** the shared planner and controllers (`navila_k1_core.py`), the MuJoCo closed loop
-around my trained walking policy, the real-robot actuator with print/dry/live modes, the
-desktop-server / laptop-relay split used on the physical robot, and the 73 offline unit tests.
-Fort Lewis College, summer 2026 (advisor: Dr. Yiyan Li).
+I built the relay and the planner that splits an instruction into steps. The model is [NaVILA](https://github.com/AnjieCheng/NaVILA), which is pretrained and not mine. Booster's built-in walker moves the legs.
 
-## Demo (simulation)
+In May 2026 an early version ran on a real Booster K1 humanoid, on a safety and power tether, for two episodes with nobody steering. They were not scored. [One of them is on video](https://janga786.github.io/media/k1-relay-live.mp4). **The code of that month stopped the robot when the connection broke or its own loop stalled for 1.5 s, but not when the model hung. The fixes from December 2026 have not run on the robot.**
 
-Both clips are **MuJoCo simulation**, not real hardware: NaVILA commanding the walking policy I
-trained.
+## What stops the robot
 
-| third-person view | head camera (what NaVILA sees) |
-|---|---|
-| [`docs/demo_third_person.mp4`](docs/demo_third_person.mp4) | [`docs/demo_head_camera.mp4`](docs/demo_head_camera.mp4) |
+A script breaks one part of the running system and records how long the robot is still told to walk.
 
-## Results and scope
+| What fails | Before | Now | What notices |
+| --- | --- | --- | --- |
+| Server process dies | 0.4 s | 0.3 s | the socket |
+| Server freezes | 1.5 s | 1.4 s | a 1.5 s timer in the relay |
+| Every reply is 2.2 s late | 24.1 s | 1.5 s | the same timer |
+| Model hangs | 21.8 s | 3.5 s | the command expires |
+| Model raises an error | 21.8 s | 3.5 s | the command expires |
+| Model says "move forward 0 cm" | 19.9 s | 0.3 s | the parser |
+| Speed is not a number | 23.2 s | 0.0 s | the reply check |
+| Relay gets `kill` | no stop sent | 0.0 s | a signal handler |
+| `kill` while the camera hangs | no stop sent | 1.3 s | a 1.5 s timer in the sender |
+| Camera fetch hangs | 5.9 s | 3.9 s | a 3 s timer |
+| Camera goes quiet | 5.0 s | 4.9 s | the picture's age |
+| Camera repeats one picture | 21.8 s | 21.8 s | **nothing** |
 
-| where | what ran | walker |
-|---|---|---|
-| MuJoCo (sim2sim) | NaVILA + planner commanding my PPO velocity-tracking policy (235→12 MLP, 50 Hz, trained in Isaac Lab) | my trained policy |
-| Real K1, May 2026 | NaVILA live for **two natural-language episodes** (the recorded one: "walk to the volley ball and turn 90 degrees") with zero teleoperation, through the relay in this repo (`navila_server.py` on an RTX 5090, ~350 ms per inference; `navila_laptop_relay.py` sending Booster SDK velocity commands) | Booster's built-in walker (`B1LocoClient.Move`) |
+- Each number is the worst of five runs. The clock starts when the part breaks, at a different point of the walk in every run. Differences of 0.1 s are chance.
+- About 20 s or more means that nothing noticed. The robot was told to walk until its 25 s step ran out.
+- When the camera fetch hangs, the robot is stopped within 2 s, told to walk once more, and then stopped for good.
+- This is one desktop with a stub model (352 ms per answer), a fake camera and a fake robot library. There is no real network in it: the late replies are delayed inside the server program.
+- **What a real robot does after the last moving command is not measured.**
+- "Before" is commit `10680b9`, "now" is `bd0fb9e`, both on 24 December 2026 in a container with 2 cores of a Ryzen 9 9950X3D. [Raw output](tools/faults/results/).
 
-- **My trained walking policy has only worked in simulation.** It has not walked the real robot;
-  both live episodes used Booster's built-in walker.
-- No navigation score is claimed for the live episodes or for the MuJoCo demos in this repo.
-- In the MuJoCo demos, the proximity check and heading assist use privileged information: the
-  target's known world coordinates and the robot's true pose from the simulator. NaVILA itself
-  sees only camera frames. On the real robot both are off by default, so a sub-step ends on
-  NaVILA's own "stop" or the time limit.
-- Recordings of the live session (relay screen capture and a third-person clip) and the
-  1,077-episode simulated benchmark (VLN-CE-Isaac, Isaac Sim) are linked from
-  [k1-navila-research](https://github.com/Janga786/k1-navila-research); see its
-  `receipts/media/LIVE_EPISODE_RECEIPT.md` for the claim boundary.
+## The watchdog that could not see a hung model
 
-## Quick start
+The relay stops the robot if the server is silent for 1.5 s. This README used to say that a hung model therefore could not carry the robot into a wall. That was wrong. The model runs in its own thread, so when it hung, the server kept answering on time with the last command.
+
+Each command now expires: after the length of its move, plus 1.5 s for the model to answer again. **A hung model can still move the robot for up to about 3.8 s. That is 1.5 m at the 0.4 m/s limit.** It adds up from 1.9 s for a 75 cm move, the 1.5 s, and up to 0.4 s until the relay asks again. The worst of the five runs was 3.5 s. With the longest move the code allows, 6 s, it would be about 8 s, or 3 m.
+
+The extra 1.5 s is there because without it the robot pauses before every answer, and each pause resets the check that notices a robot stuck against a wall. That check needs odometry, which is off by default.
+
+## Why there are three timers
+
+```mermaid
+flowchart TB
+  subgraph laptop [Laptop next to the robot]
+    main["main loop, about 20 Hz<br/>camera, checks, limits"]
+    net["network thread<br/>one request every 0.4 s"]
+    sender["sender thread, 20 Hz"]
+  end
+  subgraph gpu [Desktop with the GPU]
+    server["request loop<br/>planner, command expiry"]
+    model["model thread<br/>352 ms per answer"]
+  end
+  main -->|newest picture| net
+  net -->|JPEG over TCP| server
+  server -->|speed| net
+  net -->|latest speed| main
+  main --> sender
+  sender -->|Move| robot(["Booster's walker"])
+  server -->|last 8 pictures| model
+  model -->|command and expiry| server
+```
+
+Each part can look alive while the one behind it is stuck.
+
+- **The sender** sends zero if the main loop stops for 1.5 s, for example in a hung camera fetch (`LiveActuator` in [navila_k1_realrobot.py](navila_k1_realrobot.py)).
+- **The main loop** sends zero if the latest answer belongs to a request older than 1.5 s ([navila_laptop_relay.py](navila_laptop_relay.py)). It counts from its own request, so a reply that was held up is already old when it arrives.
+- **The server** sends zero if the model is overdue (`VLMRunner` in [navila_k1_core.py](navila_k1_core.py)). Only the server can tell, because its replies still arrive on time.
+
+The relay keeps only the newest picture. On a slow network pictures are lost, but the model never works through a backlog of old ones. The message format is in [navila_protocol.py](navila_protocol.py), 153 lines.
+
+## Try it without a robot
+
+You need Python 3.10 or newer. No GPU and no model.
 
 ```bash
-# offline unit tests (no NaVILA, no MuJoCo, no SDK needed; ~5 s)
-python -m unittest discover tests -v
-
-# MuJoCo closed loop (needs the setup in "Setup notes" below)
-python navila_k1_walking_loop.py --instruction "walk to the red box | turn right 90 deg" --save-video out
+git clone https://github.com/Janga786/k1-vlm-navigation
+cd k1-vlm-navigation
+pip install -r requirements-test.txt
+python -m unittest discover tests     # 87 tests, about 11 s
+python tools/faults/run.py            # one pass over the table, about 2 minutes
 ```
 
-Real-robot use goes print → dry → live; see [Real-robot path](#real-robot-path-navila_k1_realrobotpy),
-[`REMOTE_README.md`](REMOTE_README.md) for the server/relay split, and
-[`VALIDATION.md`](VALIDATION.md) for the pre-flight checklist.
+The fault script starts the real relay and the real server code. The unit tests never run the two together, so CI also runs the hung-model case. The table came from `--runs 5 --window 25`, with `--src` pointing at an old checkout for "before".
 
-## Two execution paths
+## On the robot
 
-| script | who walks the K1 | use case |
-|---|---|---|
-| `navila_k1_walking_loop.py` | **trained PPO velocity policy** in MuJoCo | sim2sim development; harder NaVILA test (synthetic renders) |
-| `navila_k1_realrobot.py` | **K1's built-in walker** (`B1LocoClient.Move`) | real-robot path (also imported by the laptop relay) |
+`--mode print` needs no robot, `dry` connects but only prints the commands, and `live` sends them. When a live session ends, the relay sends zero and puts the robot back in its standing mode. [REMOTE_README.md](REMOTE_README.md) has the setup, the commands and the smaller limits. [VALIDATION.md](VALIDATION.md) is the checklist before the robot moves.
 
-## Architecture (shared between both paths)
+`navila_k1_realrobot.py` runs everything on one machine. It has the command expiry but does not handle `kill`, which leaves the robot in walking mode.
 
-```
-                ┌──────────────────────────────────────┐
-                │           ImageSource                │
-                │  zed | mjpeg | dir | static | mujoco │
-                └──────────────────┬───────────────────┘
-                                   │ PIL.Image
-                ┌──────────────────▼───────────────────┐
-                │         VLMRunner (thread)           │
-                │   - 8-frame ring buffer              │
-                │   - NaVILA generate() ~350-500 ms    │
-                │   - parse_action regex               │
-                └──────────────────┬───────────────────┘
-                                   │ (vx, vy, vyaw)
-                                   │ + stop_event
-                ┌──────────────────▼───────────────────┐
-                │       Multi-step planner             │
-                │   - parse_substeps                   │
-                │   - check_termination per tick       │
-                │     (yaw target | proximity |        │
-                │      closest approach | stop |       │
-                │      time)                           │
-                │   - apply_controllers                │
-                │     (TURN | HEAD | VLM passthrough)  │
-                └──────────────────┬───────────────────┘
-                                   │ (vx, vy, vyaw)
-                ┌──────────────────▼───────────────────┐
-                │             Actuator                 │
-                │   trained policy (sim) | print       │
-                │   | dry SDK | live SDK               │
-                └──────────────────────────────────────┘
-```
+The MuJoCo simulation ([clip](docs/demo_third_person.mp4), [details](docs/simulation.md)) uses the same step splitter, action parser and model thread, and its own copy of the rules that end a step. The legs there run a walking policy I trained. **That policy has not yet worked outside simulation.**
 
-The shared brain — VLMRunner, planner, controllers — lives in
-**[`navila_k1_core.py`](navila_k1_core.py)** and is covered by 73 offline unit tests
-in **[`tests/`](tests/)**.
+## What still isn't caught
 
-## Multi-step instructions
+- **A camera that keeps sending one old picture.** The age check only sees a camera that goes quiet, because the age counts from when the picture reached the program on the robot.
+- **`kill -9`, a closed terminal, a dead laptop or a pulled cable.** No stop is sent.
+- **`q`, Ctrl-C and `kill` wait for a hung camera fetch**, up to 2 s.
+- **A model slower than 1.5 s per answer.** The robot pauses between moves, and the check for a stuck robot starts over each time.
+- **A speed command the robot refuses.** The relay does not check what `Move()` returns. The table above counts commands sent.
+- **Strangers on the network.** The link has no login and no encryption. Run it over a VPN.
 
-Chain sub-steps with `|`, `;`, or `then`. Each sub-step terminates on the
-**first** of:
+## Credits and license
 
-| trigger | when | how it's detected |
-|---|---|---|
-| **yaw target** | turn complete (±5° tolerance) | auto-parsed from `turn (left\|right) N (deg\|rad)` |
-| **proximity** | K1 within 1 m of a known target | auto-detected from `red box`/`blue box`/`green box` |
-| **closest approach** | K1 has gotten ≥1.5 m close and now retreating | tracks `min_distance` |
-| **NaVILA "stop"** | NaVILA emits stop | `parse_action()` |
-| **time limit** | per-sub-step backstop (default 25 s) | wall-clock |
+Built at Fort Lewis College from May to August 2026, advisor Dr. Yiyan Li. NaVILA, its weights and the Booster SDK have their own licenses and are not in this repo. The [receipt for the live run](https://github.com/Janga786/k1-navila-research/blob/main/receipts/media/LIVE_EPISODE_RECEIPT.md) is in [k1-navila-research](https://github.com/Janga786/k1-navila-research), with a simulated benchmark of the same model.
 
-Examples:
-
-```
-"navigate to the red box"
-"walk to the red box | turn right 90 deg | walk forward"
-"walk to the red box; turn left 45 degrees; walk to the blue box"
-"walk forward until reaching the red box, then turn right 90 deg, then walk forward"
-```
-
-## Inner-loop controllers
-
-NaVILA's atomic actions are coarse and biased toward "move forward". Two
-classical controllers ride underneath, both gated by the parsed sub-step type:
-
-- **Heading assist** — proximity sub-steps overlay
-  `vyaw = K_p · (target_bearing − robot_yaw)` on top of NaVILA's command.
-  Cancels the slow gait drift NaVILA cannot compensate for. In informal sim
-  checks, the K1 drifted roughly 1.5 m off-axis per 8 s of walking without
-  assist, and stayed within a few tenths of a meter with it.
-- **Open-loop turn controller** — pure-turn sub-steps **bypass NaVILA**
-  entirely (NaVILA stubbornly emits "move forward" most of the time).
-  Drives `vx = vy = 0, vyaw = clip(K_p · (yaw_target − yaw_unwrap))`
-  with a `--turn-min-vyaw` floor and ±5° termination tolerance. A 90°
-  turn takes ~2 s instead of timing out at 25 s.
-
-The active controller is shown in the on-frame HUD and in the console:
-`applied[TURN] / [HEAD] / [VLM ]`.
-
-## Real-robot path (`navila_k1_realrobot.py`)
-
-Three modes, three image sources, **conservative defaults for hardware**:
-
-```bash
-# offline NaVILA-on-recorded-frames sanity (no SDK, no robot):
-python navila_k1_realrobot.py --mode print \
-    --image-source dir --image-dir ./recorded_zed_frames \
-    --instruction "navigate to the red chair"
-
-# all-up dry-run on the actual robot, NO MOTION:
-python navila_k1_realrobot.py --mode dry \
-    --image-source zed --net eno1 \
-    --instruction "walk forward 3 meters | turn left 90 deg | walk forward"
-
-# live deploy (REQUIRES the floor cleared):
-python navila_k1_realrobot.py --mode live \
-    --image-source zed --net eno1 \
-    --instruction "walk to the chair | turn right 90 deg | walk forward"
-```
-
-**Mode behaviour**:
-
-| mode | SDK init | Move() sent | mode change | use |
-|---|---|---|---|---|
-| `print` | none | logged only | none | NaVILA validation, offline replay |
-| `dry`   | yes  | logged only | **none** (stays in kPrepare) | pre-flight on the real robot |
-| `live`  | yes  | yes at SEND_HZ | kWalking → kPrepare (stays standing) | actual deploy |
-
-The LiveActuator runs a background sender at 20 Hz with a **1.5 s watchdog**
-that zeros the cmd if the planner's update is older than that, so a hung
-NaVILA can't carry the robot into a wall. On shutdown it always switches
-the K1 back to **kPrepare** (standing — kDamping would make a biped collapse), even if the zero-Move() call fails.
-
-Default velocity caps for `realrobot` are conservative (`vx_max=0.4`,
-`vy_max=0.15`, `vyaw_max=0.4`); the MuJoCo loop uses `0.6/0.3/0.6`. Override
-with `--vx-max` etc.
-
-See **[VALIDATION.md](VALIDATION.md)** for the pre-flight pyramid before
-going live.
-
-## MuJoCo path (`navila_k1_walking_loop.py`)
-
-```bash
-python navila_k1_walking_loop.py \
-  --instruction "walk to the red box | turn right 90 deg | walk forward" \
-  --per-step-time 25 --save-video out
-```
-
-Output: `out/scene_view.mp4` + `out/head_view.mp4` at 30 fps with a live
-HUD. For pipeline debugging without burning the VLM:
-
-```bash
-python navila_k1_walking_loop.py --no-vlm --debug-vx 0.4 --max-sim-seconds 6 --save-video out
-```
-
-The walking policy is the K1 velocity-tracking policy (Booster-Gym /
-NaVILA observation layout): 235→12 MLP, 50 Hz inference, scattered into
-the K1's 22-DoF default pose. Lives at `booster_deploy/tasks/locomotion/k1_velocity.py`.
-
-### Key flags (both scripts share most of these)
-
-| flag | default | what it does |
-|---|---|---|
-| `--instruction <str>` | required | Multi-step instruction; `\|` / `;` / `then` split sub-steps |
-| `--per-step-time <s>` | 25 | Per-sub-step time-limit backstop |
-| `--proximity-threshold <m>` | 1.0 | Sub-step done within this distance of target |
-| `--heading-assist / --no-heading-assist` | sim:on, real:off | Yaw P-controller toward target (needs pose) |
-| `--heading-kp <r/s per r>` | 1.5 | Heading-assist gain |
-| `--turn-controller / --no-turn-controller` | on | Bypass NaVILA for pure-turn sub-steps |
-| `--turn-kp <r/s per r>` | 2.0 | Turn-controller gain |
-| `--turn-min-vyaw <r/s>` | 0.30 | Floor on \|vyaw\| so the gait actually rotates |
-| `--turn-tolerance-deg <°>` | 5.0 | Yaw target ±tolerance for sub-step done |
-| `--vx-max / --vyaw-max` | sim:0.6/0.6, real:0.4/0.4 | Hard caps on commanded velocity |
-| `--save-video <dir>` | — | (sim only) write `scene_view.mp4` + `head_view.mp4` |
-| `--no-vlm --debug-vx <m/s>` | — | (sim only) bypass NaVILA, hold a constant cmd |
-| `--mode {print,dry,live}` | print | (real only) actuator backend |
-| `--image-source {zed,mjpeg,dir,static}` | static | (real only) image input |
-
-## Validation
-
-```bash
-# 73 unit tests: parser regex, sub-step splitter, termination logic,
-# closest-approach, controller dispatch, helpers, mocked SDK actuators.
-# No NaVILA, no MuJoCo, no SDK required.
-python -m unittest discover tests -v
-```
-
-Pass criterion: `Ran 73 tests in ~5s. OK`.
-
-For everything beyond the unit tests (sim end-to-end, real-robot dry-run,
-real-robot live), see **[VALIDATION.md](VALIDATION.md)** — climbs the
-pyramid from offline tests all the way to a kill-switch-ready live deploy.
-
-## Files
-
-| file | purpose |
-|---|---|
-| [`navila_k1_core.py`](navila_k1_core.py) | shared brain: SubStep, parse_substeps, VLMRunner, controllers, helpers |
-| [`navila_k1_walking_loop.py`](navila_k1_walking_loop.py) | MuJoCo + trained velocity policy (sim2sim) |
-| [`navila_k1_realrobot.py`](navila_k1_realrobot.py) | K1 SDK (B1LocoClient) — print / dry / live modes |
-| [`navila_k1_bridge.py`](navila_k1_bridge.py) | NaVILA loader, prompt builder, action regex parser |
-| [`navila_mujoco_loop.py`](navila_mujoco_loop.py) | older sliding demo (kinematic, no walker) |
-| [`test_navila.py`](test_navila.py) | manual NaVILA smoke test on a single image |
-| [`tests/`](tests/) | 73 unit tests — runnable in any Python 3.10+ env |
-| [`VALIDATION.md`](VALIDATION.md) | pre-flight pyramid for real-robot deploy |
-| [`docs/`](docs/) | demo MP4s |
-
-## Setup notes
-
-This script is the **glue** for several upstream pieces. To run end-to-end
-you need:
-
-1. The `navila` conda env (Python 3.10, torch 2.7+, mujoco 3.x, NaVILA's
-   `llava` package installed editable).
-2. **NaVILA repo + checkpoint** at
-   `<NAVILA_ROOT>/checkpoints/navila-llama3-8b-8f`.
-   See [NaVILA on GitHub](https://github.com/AnjieCheng/NaVILA).
-3. **Booster K1 assets** at `<BOOSTER_ASSETS>/`
-   (sim path only).
-4. **Booster K1 velocity-tracking policy** registered in `booster_deploy`
-   as the `k1_velocity` task (sim path only).
-5. **`booster_robotics_sdk_python`** for `--mode dry/live` of the real-robot
-   path (skip if you only want the offline / sim flow).
-
-`MUJOCO_GL=egl` is set automatically before mujoco import — GLFW conflicts
-with torch's CUDA init.
-
-## License
-
-MIT. See [`LICENSE`](LICENSE).
+My code is under the MIT license, see [LICENSE](LICENSE).

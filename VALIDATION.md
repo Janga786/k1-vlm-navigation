@@ -3,7 +3,7 @@
 The real-robot path uses the K1's **built-in walker** (`B1LocoClient.Move`),
 Booster's own walking controller. The trained velocity
 policy in `booster_deploy/tasks/locomotion/k1_velocity.py` is for
-sim2sim only and is NOT in this loop. So the only real-world unknown is:
+sim2sim only and is NOT in this loop. The main unknown is:
 **does NaVILA produce sensible commands from real ZED camera images?**
 
 NaVILA was trained on real indoor video (R2R / RxR / YouTube /
@@ -12,8 +12,8 @@ on the synthetic MuJoCo renders we've been throwing at it. The MuJoCo
 renders are actually the harder test for NaVILA. So the validation
 strategy is:
 
-1. **Test the planner+parser+SDK wrapper exhaustively offline** so we
-   know the only thing that can fail in deploy is NaVILA's perception.
+1. **Test the planner, parser and SDK wrapper offline**, so a failure on
+   the robot has fewer possible causes.
 2. **Validate NaVILA on the real ZED in dry-run mode** before any
    motion. Watch what it would tell the robot to do, with the floor
    clear and the operator within reach.
@@ -59,14 +59,17 @@ K1 NUC see Booster docs.
 
 ---
 
-## L1  Unit tests — pure Python, no NaVILA, no SDK, no MuJoCo (~5 s)
+## L1  Unit tests: no NaVILA, no SDK, no MuJoCo (~11 s)
 
 ```bash
 cd ~/Projects/k1_research/experiments/navila
+pip install -r requirements-test.txt     # numpy and pillow
 python -m unittest discover tests -v
+python tools/faults/run.py               # ~2 min, see the table in README.md
 ```
 
-**Expect: `Ran 58 tests in ~5s, OK`.**
+**Expect: `Ran 87 tests`, `OK`.** In the fault table only `no_fault` and
+`camera_frozen` may still be moving at the end of the 6 s window.
 
 Coverage:
 
@@ -75,6 +78,10 @@ Coverage:
 | `tests/test_action_parser.py` | NaVILA "move forward 75 cm" / "turn left 30 deg" / "stop" → (vx, vy, vyaw) regex correctness; clipping; unparseable→stop |
 | `tests/test_planner.py` | Multi-step splitter (`\|`, `;`, `then`); auto-detection of yaw/proximity targets; termination logic (yaw delta, proximity, closest-approach, time, stop); priority order; `wrap_pi`; `yaw_from_quat`; controller dispatch (TURN/HEAD/VLM tags); min-vyaw floor; tag fallback when no pose source |
 | `tests/test_sdk_dryrun.py` | Mocks `booster_robotics_sdk_python` and verifies: PrintActuator never touches the SDK; DryRunActuator never calls Move(); LiveActuator initialises with kWalking, sends Move() at SEND_HZ, watchdog zeros stale commands, shutdown always returns to kPrepare — standing, never limp kDamping (even if Move() fails; robot must never be left in kWalking) |
+| `tests/test_stall_abort.py` | The check that ends a step when the robot is stuck: fires on a wedge, not on walking, turning or standing |
+| `tests/test_vlm_runner.py` | A command expires when the model hangs; an answer to the previous instruction is dropped |
+| `tests/test_relay.py` | A bad reply, a late reply, a signal, a failure right after start and a hung camera all end in a zero command |
+| `tests/test_realrobot_main.py` | `navila_k1_realrobot.py` reaches the end of a plan without an exception |
 
 If any test fails, **stop**. Do not proceed up the pyramid.
 
@@ -83,8 +90,7 @@ If any test fails, **stop**. Do not proceed up the pyramid.
 ## L2  MuJoCo end-to-end with the trained policy (~20 s)
 
 This is the hardest test for NaVILA's perception (synthetic renders are
-out of distribution). If the script even just runs, the deploy script
-will run too.
+out of distribution).
 
 ```bash
 cd ~/Projects/k1_research/experiments/navila
@@ -115,9 +121,9 @@ the robot moving**.
 
 ```bash
 # Connect the laptop to the K1's network. Confirm reachable:
-ping -c 2 192.168.10.102               # the robot (--net is the LOCAL iface, e.g. eno1)
+ping -c 2 <robot-ip>               # the robot (--net is the LOCAL iface, e.g. eno1)
 
-# Robot should be in kPrepare (sitting). Check the control panel.
+# Robot should be in kPrepare (standing). Check the control panel.
 
 cd ~/Projects/k1_research/experiments/navila
 ~/miniconda3/envs/navila/bin/python navila_k1_realrobot.py \
@@ -139,8 +145,7 @@ Watch the console for ~30 s. **What you should see**:
   there's free space ahead, turn when the goal is to the side).
 - The actuator log NEVER says `Move(...)` was sent — only logged.
 - The robot stays in kPrepare the whole time (no leg motion).
-- The watchdog never fires unexpectedly (no continuous zero-cmd warnings
-  unless the planner intends them).
+- There are no long runs of zero commands unless the planner intends them.
 
 **If any of these fail, fix before going live.** In particular, if NaVILA
 says "stop" within the first frame, it's probably misreading the scene —
@@ -164,13 +169,17 @@ check the ZED frame is right-side up and not blank.
       - **Kill switch** on the K1 itself (stops actuators immediately).
       - **Ctrl-C** in the terminal (LiveActuator.shutdown sends Move(0,0,0)
         and switches to kPrepare — the robot stays STANDING; takes ~0.5 s).
+        Not `kill`: `navila_k1_realrobot.py` does not handle it, and the
+        robot stays in kWalking. The relay does handle it.
       - **Power button** if both above fail.
 
 **Conservative caps** (the realrobot.py defaults):
 - `--vx-max 0.4` (vs sim default 0.6)
 - `--vy-max 0.15`
 - `--vyaw-max 0.4`
-- `--watchdog-seconds 1.5` (zero cmd if planner update is older than this)
+- `--watchdog-seconds 1.5` (zero cmd if the main loop stops updating it).
+  This does not cover a hung model. For that, each command expires 1.5 s
+  after its own move time (`CMD_GRACE_S` in `navila_k1_core.py`).
 - `--send-hz 20`
 
 **Conservative first run**:
@@ -195,10 +204,10 @@ stack. **Then** scale up to multi-step instructions.
 |---|---|---|
 | K1 walks forward but VLM never says stop | NaVILA misreading the scene OR target-recognition failure | Tighten the instruction: include a recognizable visual landmark NaVILA was trained on ("walk to the chair", not "walk to the red box"). Or rely on `--per-step-time` backstop. |
 | K1 keeps drifting laterally | The built-in walker has its own residual drift. Or NaVILA isn't emitting yaw corrections | Enable `--heading-assist` IF you have a pose source plugged into `PoseSource.read()`. Without odometry, the planner can only do time + NaVILA-stop termination. |
-| Turn sub-step takes way too long | NaVILA stubbornly says "move forward" instead of turning. The default turn-controller bypasses NaVILA but needs IMU yaw — without a pose source it falls back to NaVILA-only. | Wire `PoseSource` to read IMU yaw from `LowState` topic. |
-| Watchdog warns "stale command" repeatedly | NaVILA inference is taking > 1.5 s | Bump `--watchdog-seconds 2.5` OR lighten NaVILA (smaller resolution input) |
+| Turn sub-step takes way too long | NaVILA stubbornly says "move forward" instead of turning. The turn controller bypasses NaVILA but needs a yaw reading. Without a pose source it stays off and NaVILA decides alone. | Wire `PoseSource` to read IMU yaw from `LowState` topic. |
+| K1 pauses before every move | NaVILA needs more than 1.5 s per answer, so each command expires first | Use a faster GPU, or raise `CMD_GRACE_S` in `navila_k1_core.py`. A hung model then moves the robot for longer |
 | K1 stops mid-walk and won't restart | The actuator returned to kPrepare after a planner shutdown | Re-enter walking via the remote (Prepare → Walk), then re-run |
-| `[actuator/live] Move() failed` after the run starts | Lost network or robot turned off | Check the ethernet cable and `ping`. The watchdog will pin the robot at 0 cmd. |
+| `[actuator/live] Move() failed` after the run starts | Lost network or robot turned off | Use the kill switch. No stop command can reach the robot over a lost link. Then check the ethernet cable and `ping`. |
 
 ---
 
@@ -243,5 +252,6 @@ stack. **Then** scale up to multi-step instructions.
 
 The MuJoCo path uses `navila_k1_walking_loop.py` (trained policy +
 physics). The real-robot path uses `navila_k1_realrobot.py` (built-in
-walker). Both share the planner, controllers, parser, and VLMRunner via
-`navila_k1_core.py`.
+walker). Both use the step splitter, parser and VLMRunner from
+`navila_k1_core.py`. The simulation loop has its own copy of the
+termination rules and controllers.

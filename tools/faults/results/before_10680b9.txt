@@ -1,0 +1,19 @@
+code: 10680b9
+machine: AMD Ryzen 9 9950X3D 16-Core Processor, Linux, Python 3.13.18
+date: 2026-12-24
+stub model: 352 ms per answer. Watched for 25 s after the fault.
+
+Seconds from the fault to the last moving command
+no_fault              21.74  21.31  20.78  20.34  19.83   worst  21.74  pauses while walking: 0
+server_dies            0.19   0.11   0.40   0.35   0.22   worst   0.40
+server_silent          1.24   1.19   1.12   1.45   1.36   worst   1.45
+replies_late          24.08  23.92  23.92  21.91  21.87   worst  24.08
+model_hangs           21.77  21.31  20.83  20.34  19.86   worst  21.77
+model_raises          21.79  21.31  20.83  20.32  19.86   worst  21.79
+zero_distance         19.93  19.88  19.93  19.92  17.67   worst  19.93
+speed_is_nan          23.20  22.80  22.00  21.60  21.20   worst  23.20
+sigterm                0.00   0.00   0.00   0.00   0.00   worst   0.00  ended without a stop
+sigterm_camera_hangs   0.00   0.00   0.00   0.00   0.00   worst   0.00  ended without a stop
+camera_hangs           5.74   5.66   5.53   5.90   5.77   worst   5.90
+camera_feed_stops      4.74   4.70   4.63   5.00   4.92   worst   5.00
+camera_frozen         21.79  21.26  20.83  20.35  19.86   worst  21.79

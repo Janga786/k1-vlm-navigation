@@ -83,18 +83,20 @@ def parse_action_hold(text: str, duration: float = ACTION_DURATION,
     re-querying the VLM, sized so the commanded DISPLACEMENT completes even
     when the velocity is clipped by the caps (benchmark executes-to-completion;
     without this a clipped "turn right 90 degrees" ran ~1 s at the cap and
-    executed only ~11-15 deg — audit rank 3, still-open half).
+    executed only ~11-15 deg).
     """
     if _STOP.search(text):
         return 0.0, 0.0, 0.0, "stop", 0.0
     if (m := _FORWARD.search(text)):
         d = _len_to_meters(float(m["n"]), m["u"])
         vx = _clip(d / duration, VX_MAX)
-        return vx, 0.0, 0.0, f"forward {d:.2f}m", min(d / vx, HOLD_MAX)
+        hold = min(d / vx, HOLD_MAX) if vx > 0.0 else 0.0
+        return vx, 0.0, 0.0, f"forward {d:.2f}m", hold
     if (m := _BACKWARD.search(text)):
         d = _len_to_meters(float(m["n"]), m["u"])
         vx = _clip(d / duration, VX_MAX)
-        return -vx, 0.0, 0.0, f"backward {d:.2f}m", min(d / vx, HOLD_MAX)
+        hold = min(d / vx, HOLD_MAX) if vx > 0.0 else 0.0
+        return -vx, 0.0, 0.0, f"backward {d:.2f}m", hold
     if (m := _TURN.search(text)):
         a = _angle_to_rad(float(m["n"]), m["u"])
         sign = 1.0 if m["dir"].lower() == "left" else -1.0

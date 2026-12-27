@@ -5,7 +5,8 @@
             <transport_id>UdpTransport</transport_id>
             <type>UDPv4</type>
             <interfaceWhiteList>
-                <address>192.168.10.100</address>
+                <!-- the wired address of the machine that runs the relay -->
+                <address>LAPTOP_WIRED_IP</address>
             </interfaceWhiteList>
         </transport_descriptor>
     </transport_descriptors>

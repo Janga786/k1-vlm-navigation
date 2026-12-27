@@ -1,6 +1,6 @@
 # Robot-Side Scripts
 
-> **CAMERA DOCTRINE — FINAL (2026-07-06, verified live at ~29.5 fps).**
+> **Camera bring-up (checked on the robot on 2026-07-06, ~29.5 fps).**
 > The X5 head camera **boots into a low-rate idle mode (~0.4 fps)** and must
 > be unlocked with **`StartVisionService` (face detection OFF — `noface`)**
 > after every reboot; then bridge the raw topic

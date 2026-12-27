@@ -138,6 +138,12 @@ class ParseActionHoldTests(unittest.TestCase):
                                              self.DURATION)
         self.assertLessEqual(hold, HOLD_MAX + 1e-9)
 
+    def test_zero_distance_is_a_zero_hold(self):
+        from navila_k1_bridge import parse_action_hold
+        for text in ("move forward 0 cm", "move back 0 m"):
+            vx, _, _, _, hold = parse_action_hold(text, self.DURATION)
+            self.assertEqual((vx, hold), (0.0, 0.0))
+
     def test_stop_and_unparsed_have_zero_hold(self):
         from navila_k1_bridge import parse_action_hold
         for text in ("stop", "I see a chair."):
