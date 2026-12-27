@@ -6,6 +6,12 @@ I built the relay and the planner that splits an instruction into steps. The mod
 
 In May 2026 an early version ran on a real Booster K1 humanoid, on a safety and power tether, for two episodes with nobody steering. They were not scored. [One of them is on video](https://janga786.github.io/media/k1-relay-live.mp4). **The code of that month stopped the robot when the connection broke or its own loop stalled for 1.5 s, but not when the model hung. The fixes from December 2026 have not run on the robot.**
 
+| From the side | The relay's window |
+| --- | --- |
+| ![A small humanoid robot on a tether walks through a lab toward a volleyball](docs/media/k1_walk.gif) | ![The relay's window: the instruction, the model's next move, the robot's camera view and the speed command](docs/media/relay_window.gif) |
+
+*The instruction was "walk to the volley ball and turn 90 degrees". Both clips are from May 2026, before the fixes.*
+
 ## What stops the robot
 
 A script breaks one part of the running system and records how long the robot is still told to walk.
